@@ -1,6 +1,6 @@
-// 四套主题场景与三大蜘蛛品种的视觉、物理及光影预设（亚马逊雨林排首位，新增室内「午后木窗」场景）
+// 双主题场景（亚马逊雨林 + 霓虹温室）与三大蜘蛛品种的视觉、物理及光影预设
 
-export type Version = "amazon" | "window" | "sakura" | "neon";
+export type Version = "amazon" | "neon";
 export type SpiderSpecies = "jewel" | "tiger" | "peacock";
 export type SpeciesChoice = "auto" | SpiderSpecies;
 export type QualityTier = "low" | "medium" | "high";
@@ -22,8 +22,6 @@ export type Look = {
   // 随镜头移动的斜射局部光束方向与柔和半宽
   beamDir: [number, number];
   beamWidth: number;
-  // 是否为室内窗框场景
-  indoor?: boolean;
   // 神经脉冲与场景点缀光颜色
   pulseColor: string;
   accent: string;
@@ -38,11 +36,11 @@ export type Look = {
   toLight: [number, number, number];
   blots: string[];
   bokeh: string[];
-  // 树枝/窗木与花叶色调
+  // 树枝与花叶色调
   bark: string;
   leaf: string;
   // 空气粒子类型、基准风速与阵风强度
-  air: "pollen" | "dust" | "sakura" | "neonrain";
+  air: "pollen" | "neonrain";
   wind: number;
   gusts: number;
   // 场景默认联动蜘蛛品种
@@ -83,73 +81,6 @@ export const LOOKS: Record<Version, Look> = {
     gusts: 0.25,
     spider: "tiger",
     exposure: 0.96
-  },
-  window: {
-    label: "午后木窗",
-    swatch: ["#8c5a32", "#ffcf7d"],
-    spokes: 30,
-    turns: 28,
-    hubLift: 0.1,
-    lopsided: 1.2,
-    broken: 0.03,
-    silk: "#f8f1e6",
-    width: 0.00145,
-    glint: 1.35,
-    iridescence: 1.65,
-    beamDir: [0.74, 0.67],
-    beamWidth: 0.44,
-    indoor: true,
-    pulseColor: "#ffd27d",
-    accent: "#ffbd59",
-    dew: 7,
-    dropSize: [0.0032, 0.0075],
-    zenith: "#3a5f8a",
-    horizon: "#f2d6a7",
-    light: "#ffe4b5",
-    lightPower: 2.3,
-    toLight: [-0.42, 0.48, -1],
-    blots: ["#2e221b", "#473528", "#614937", "#1e1612"],
-    bokeh: ["#ffe6b0", "#ffd18a", "#fff5db", "#b8dcff"],
-    bark: "#4a3220",
-    leaf: "#3b6b3a",
-    air: "dust",
-    wind: 0.08,
-    gusts: 0.1,
-    spider: "jewel",
-    exposure: 0.98
-  },
-  sakura: {
-    label: "月夜樱檐",
-    swatch: ["#2c3a6e", "#f6a9c4"],
-    spokes: 32,
-    turns: 30,
-    hubLift: 0.1,
-    lopsided: 1.18,
-    broken: 0.03,
-    silk: "#f5e8f2",
-    width: 0.00145,
-    glint: 1.25,
-    iridescence: 1.5,
-    beamDir: [0.6, 0.8],
-    beamWidth: 0.48,
-    pulseColor: "#ff88c2",
-    accent: "#ffb86c",
-    dew: 14,
-    dropSize: [0.0038, 0.0095],
-    zenith: "#070c1f",
-    horizon: "#233058",
-    light: "#d4e3ff",
-    lightPower: 2.2,
-    toLight: [0.28, 0.36, -1],
-    blots: ["#1a1428", "#2d1d34", "#48263b", "#0c0f1e"],
-    bokeh: ["#ffd084", "#ffaac8", "#e0ecff", "#ffe5b8"],
-    bark: "#362328",
-    leaf: "#f6b8cd",
-    air: "sakura",
-    wind: 0.24,
-    gusts: 0.36,
-    spider: "jewel",
-    exposure: 1.02
   },
   neon: {
     label: "霓虹温室",

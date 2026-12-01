@@ -234,17 +234,31 @@ export class Web {
     this.previous[a + 2] -= iz * scale;
   }
 
-  private getReachableSet() {
+  private hasAliveSegment(nodeIdx: number) {
+    if (nodeIdx < 0 || nodeIdx >= this.count) return false;
+    for (const s of this.around[nodeIdx]) {
+      if (this.segments[s]?.alive) return true;
+    }
+    return false;
+  }
+
+  // 从所有固定锚点出发做 BFS，返回真正挂接于主框架上的连通节点集合
+  getMainConnectedSet() {
     const visited = new Uint8Array(this.count);
-    visited[this.hub] = 1;
-    const queue = [this.hub];
+    const queue: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      if (this.pinned[i]) {
+        visited[i] = 1;
+        queue.push(i);
+      }
+    }
     for (let h = 0; h < queue.length; h++) {
       const n = queue[h];
       for (const s of this.around[n]) {
         const seg = this.segments[s];
         if (!seg.alive) continue;
         const m = seg.a === n ? seg.b : seg.a;
-        if (visited[m] || this.pinned[m]) continue;
+        if (visited[m]) continue;
         visited[m] = 1;
         queue.push(m);
       }
@@ -252,8 +266,60 @@ export class Web {
     return { visited, queue };
   }
 
+  // 判断某节点是否仍在主网连通域内且至少连接 1 条存活丝线
+  isNodeOnWeb(nodeIdx: number, mainSet?: Uint8Array) {
+    if (nodeIdx < 0 || nodeIdx >= this.count) return false;
+    if (!this.hasAliveSegment(nodeIdx)) return false;
+    const visited = mainSet ?? this.getMainConnectedSet().visited;
+    return visited[nodeIdx] === 1;
+  }
+
+  // 在主网连通非固定节点中查找离指定坐标最近的安全节点
+  findNearestWebNode(x: number, y: number, z: number, avoid = -1) {
+    const { visited } = this.getMainConnectedSet();
+    const p = this.position;
+    const search = (exclude: number) => {
+      let best = -1;
+      let bestD2 = Infinity;
+      for (let i = 0; i < this.count; i++) {
+        if (i === exclude || this.pinned[i] || !visited[i] || !this.hasAliveSegment(i)) continue;
+        const d2 = (p[i * 3] - x) ** 2 + (p[i * 3 + 1] - y) ** 2 + (p[i * 3 + 2] - z) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = i;
+        }
+      }
+      return best;
+    };
+    const res = search(avoid);
+    return res >= 0 ? res : search(-1);
+  }
+
+  // 计算主网连通非固定节点的稳定均值中心（用于相机安全回正而不随掉落断丝偏移）
+  getStableWebCenter(out: { set: (x: number, y: number, z: number) => void }) {
+    const { visited } = this.getMainConnectedSet();
+    const p = this.position;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let cnt = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (this.pinned[i] || !visited[i] || !this.hasAliveSegment(i)) continue;
+      sx += p[i * 3];
+      sy += p[i * 3 + 1];
+      sz += p[i * 3 + 2];
+      cnt++;
+    }
+    if (cnt === 0) {
+      out.set(0, 0.1, 0);
+    } else {
+      out.set(Math.max(-0.5, Math.min(0.5, sx / cnt)), Math.max(-0.4, Math.min(0.5, sy / cnt)), Math.max(-0.2, Math.min(0.2, sz / cnt)));
+    }
+    return out;
+  }
+
   findReachableSpiralNode(random: () => number = Math.random) {
-    const { visited, queue } = this.getReachableSet();
+    const { visited, queue } = this.getMainConnectedSet();
     const p = this.position;
     const hx = p[this.hub * 3];
     const hy = p[this.hub * 3 + 1];
@@ -275,14 +341,63 @@ export class Web {
       return candidates[Math.floor(random() * candidates.length)];
     }
 
-    const fallback = queue.filter((n) => n !== this.hub && !this.pinned[n]);
+    const fallback = queue.filter((n) => n !== this.hub && !this.pinned[n] && this.hasAliveSegment(n));
     if (fallback.length === 0) return -1;
     return fallback[Math.floor(random() * fallback.length)];
   }
 
-  // 在网心正下方第 1~2 圈螺旋丝挑选唯一中心储粮挂载点，视觉上干净且贴合网面
+  // 在上一个挂茧旁边（0.08~0.24m 主网螺旋丝节点）寻找新茧放置点
+  findAdjacentStorageNode(existingNode: number) {
+    const { visited } = this.getMainConnectedSet();
+    if (!this.isNodeOnWeb(existingNode, visited)) {
+      return this.findCenterStorageNode();
+    }
+    const p = this.position;
+    const ex = p[existingNode * 3];
+    const ey = p[existingNode * 3 + 1];
+    let best = -1;
+    let bestScore = Infinity;
+
+    for (const segIdx of this.spiral) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive) continue;
+      for (const n of [seg.a, seg.b]) {
+        if (!visited[n] || this.pinned[n] || n === this.hub || n === existingNode) continue;
+        const nx = p[n * 3];
+        const ny = p[n * 3 + 1];
+        const d = Math.hypot(nx - ex, ny - ey);
+        if (d >= 0.08 && d <= 0.24) {
+          const score = Math.abs(d - 0.13) * 2.0 + Math.abs(ny - ey) * 0.6;
+          if (score < bestScore) {
+            bestScore = score;
+            best = n;
+          }
+        }
+      }
+    }
+    if (best >= 0) return best;
+
+    // 若边缘位置无近邻，退一步选主网内距旧茧最近且 >= 0.06 的螺旋节点
+    let fallback = -1;
+    let fallbackD = Infinity;
+    for (const segIdx of this.spiral) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive) continue;
+      for (const n of [seg.a, seg.b]) {
+        if (!visited[n] || this.pinned[n] || n === this.hub || n === existingNode) continue;
+        const d = Math.hypot(p[n * 3] - ex, p[n * 3 + 1] - ey);
+        if (d >= 0.06 && d < fallbackD) {
+          fallbackD = d;
+          fallback = n;
+        }
+      }
+    }
+    return fallback >= 0 ? fallback : this.findCenterStorageNode();
+  }
+
+  // 在网心正下方第 1~2 圈螺旋丝挑选初始中心储粮挂载点
   findCenterStorageNode() {
-    const { visited } = this.getReachableSet();
+    const { visited } = this.getMainConnectedSet();
     const p = this.position;
     const hx = p[this.hub * 3];
     const hy = p[this.hub * 3 + 1];
@@ -299,7 +414,6 @@ export class Web {
         const ny = p[n * 3 + 1];
         const distHub = Math.hypot(nx - hx, ny - hy);
         if (distHub < this.radius * 0.08 || distHub > this.radius * 0.25) continue;
-        // 越靠近网心正下方中轴线得分越低（越优）
         const score = Math.abs(nx - hx) * 1.8 + Math.abs(ny - targetY) + (ny > hy ? 0.4 : 0);
         if (score < bestScore) {
           bestScore = score;
@@ -312,9 +426,9 @@ export class Web {
     return this.findStorageNode(new Set<number>());
   }
 
-  // 在网心附近挑选一个尚未被占用的储粮挂载点，用于永久悬挂丝茧
+  // 在网心附近挑选一个尚未被占用的储粮挂载点
   findStorageNode(occupied: Set<number>, random: () => number = Math.random) {
-    const { visited } = this.getReachableSet();
+    const { visited } = this.getMainConnectedSet();
     const p = this.position;
     const hx = p[this.hub * 3];
     const hy = p[this.hub * 3 + 1];
@@ -339,7 +453,7 @@ export class Web {
   }
 
   getBrokenSegments() {
-    const { visited } = this.getReachableSet();
+    const { visited } = this.getMainConnectedSet();
     const broken: number[] = [];
     for (let i = 0; i < this.segments.length; i++) {
       const seg = this.segments[i];

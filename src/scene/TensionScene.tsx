@@ -222,6 +222,8 @@ function RigAndInteraction({
   }, [camera, controls, defaultCamPos, dom, dragPlane, dragPoint, camDir, look.pulseColor, raycaster, reach, web]);
 
   const scratch = useMemo(() => new THREE.Vector3(), []);
+  const wasSlowmo = useRef(false);
+  const recenter = useRef(0);
   const storm = useRef({ next: 5, flash: 0, thunder: -1 });
 
   useFrame((_, rawDelta) => {
@@ -263,17 +265,31 @@ function RigAndInteraction({
       sky.flash.value = 0;
     }
 
-    // 慢动作子弹时间期间相机微焦距呼吸 + 焦点缓移向入网点
+    // 慢动作子弹时间期间相机微焦距呼吸 + 钳制焦点缓移；慢动作结束时平滑回正至稳定主网中心，平时绝不跟随断丝或茧掉落跑偏
     const targetFov = eco.slowmoTimer > 0 ? 34.2 : 36;
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-realDelta * 6));
       camera.updateProjectionMatrix();
     }
     if (eco.slowmoTimer > 0) {
-      controls.target.lerp(eco.slowmoFocus, 1 - Math.exp(-realDelta * 4));
+      wasSlowmo.current = true;
+      recenter.current = 0;
+      scratch.set(
+        THREE.MathUtils.clamp(eco.slowmoFocus.x, -0.75, 0.75),
+        THREE.MathUtils.clamp(eco.slowmoFocus.y, -0.7, 0.7),
+        THREE.MathUtils.clamp(eco.slowmoFocus.z, -0.25, 0.25)
+      );
+      controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 4));
     } else {
-      const hub = web.hub * 3;
-      controls.target.lerp(scratch.set(web.position[hub], web.position[hub + 1], web.position[hub + 2]), 1 - Math.exp(-realDelta * 3));
+      if (wasSlowmo.current) {
+        wasSlowmo.current = false;
+        recenter.current = 1.1;
+      }
+      if (recenter.current > 0) {
+        recenter.current = Math.max(0, recenter.current - realDelta);
+        web.getStableWebCenter(scratch);
+        controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 3.5));
+      }
     }
     controls.update();
   });

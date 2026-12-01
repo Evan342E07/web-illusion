@@ -5,19 +5,12 @@ import {
   float,
   fract,
   mix,
-  mx_fractal_noise_float,
   mx_noise_float,
-  normalMap,
-  normalWorld,
   positionLocal,
   positionWorld,
   pow,
-  sin,
   smoothstep,
-  texture,
-  time,
   uv,
-  vec2,
   vec3,
   cameraPosition,
   dot,
@@ -28,13 +21,12 @@ import {
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { useDispose } from "./dispose";
 import { sky } from "./backdrop";
-import { type Look, LOOKS, type Version } from "./versions";
+import { KINDS, type Look, LOOKS, type Version } from "./versions";
 import { anchorPoint, mulberry32 } from "./web";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const v = (p: [number, number, number]) => new THREE.Vector3(...p);
-const OUTDOOR_KINDS = ["amazon", "sakura", "neon"] as const;
 
 type Limb = {
   points: THREE.Vector3[];
@@ -79,7 +71,7 @@ function makeNoise(seed: number) {
   };
 }
 
-const TILE = 0.34;
+const TILE = 0.72;
 
 function barkTube(curve: THREE.Curve<THREE.Vector3>, from: number, to: number, seed: number, swellings: number[], fine: number) {
   const noise = makeNoise(seed);
@@ -93,15 +85,18 @@ function barkTube(curve: THREE.Curve<THREE.Vector3>, from: number, to: number, s
   const index: number[] = [];
   const n = new THREE.Vector3();
   const offset = noise(seed, 1, 2) * 10;
+  // 按枝干平均半径锁定唯一环向平铺次数，彻底避免圈与圈之间 UV 跳变产生的黑月牙撕裂
+  const avgR = (from + to) * 0.5;
+  const around = Math.max(1, Math.round((2 * Math.PI * avgR) / TILE));
+
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const at = curve.getPointAt(t);
     const s = t * length;
     let r = from + (to - from) * t ** 0.75;
-    for (const k of swellings) r *= 1 + 0.24 * Math.exp(-((((t - k) * length) / (r * 2.8)) ** 2));
-    r *= 1 + 0.045 * noise(s * 2.6, 0, seed);
+    for (const k of swellings) r *= 1 + 0.16 * Math.exp(-((((t - k) * length) / (r * 3.0)) ** 2));
+    r *= 1 + 0.03 * noise(s * 2.4, 0, seed);
     if (t > 0.985) r *= Math.sqrt(Math.max(0, (1 - t) / 0.015));
-    const around = Math.max(1, Math.round((2 * Math.PI * r) / TILE));
     for (let j = 0; j <= sides; j++) {
       const a = (j / sides) * Math.PI * 2;
       n.copy(frames.normals[i]).multiplyScalar(Math.cos(a)).addScaledVector(frames.binormals[i], Math.sin(a)).normalize();
@@ -149,21 +144,20 @@ function leafGeometry() {
   return geometry;
 }
 
-type Scans = { colour: THREE.Texture; normal: THREE.Texture; height: THREE.Texture; rough: THREE.Texture };
+type Scans = { colour: THREE.Texture; normal: THREE.Texture; rough: THREE.Texture };
 function loadScans(fine: number): Scans {
   const size = fine < 0.75 ? "1k" : "2k";
   const base = import.meta.env.BASE_URL || "/";
   const load = (name: string, colour: boolean) => {
-    const t = new THREE.TextureLoader().load(`${base}assets/14-tension/bark_brown_02_${name}.jpg`);
+    const t = new THREE.TextureLoader().load(`${base}assets/14-tension/bark_brown_01_${name}.jpg`);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.anisotropy = 8;
     return t;
   };
-  return { colour: load(`diff_${size}`, true), normal: load(`nor_gl_${size}`, false), height: load("disp_1k", false), rough: load("rough_1k", false) };
+  return { colour: load(`diff_${size}`, true), normal: load(`nor_gl_${size}`, false), rough: load("rough_1k", false) };
 }
 
-// 计算母枝垂直切线向外的单位向量，避免子枝和叶片穿插回树干
 function outwardFromBranch(at: THREE.Vector3, along: THREE.Vector3, bias: THREE.Vector3) {
   const radial = bias.clone().addScaledVector(along, -bias.dot(along));
   if (radial.lengthSq() < 1e-5) {
@@ -239,7 +233,6 @@ function grow(fine: number) {
       const r = parentR * 0.46;
       const rawBias = new THREE.Vector3(at.x + 1.2, at.y, -0.5).normalize().add(new THREE.Vector3(0, 0.35, -0.55));
       const outDir = outwardFromBranch(at, tangent, rawBias);
-      // 严禁枝干圆心直插穿模，把侧枝起点推到母枝外表面附近
       const surfaceStart = at.clone().addScaledVector(outDir, parentR * 0.76);
       const away = outDir.clone().multiplyScalar(0.82).addScaledVector(tangent, 0.42).normalize();
       twig(surfaceStart, away, r, (0.28 + random() * 0.45) * Math.max(1, r / 0.03), 0, 200 + li * 37 + k * 5);
@@ -279,132 +272,45 @@ function grow(fine: number) {
 }
 
 function dress(version: Version, look: Look, scans: Scans) {
-  const wet = version === "neon";
-
-  const bark = new THREE.MeshStandardNodeMaterial({ roughness: version === "neon" ? 0.38 : 0.92, metalness: 0.02 });
-  const scan = uv() as any;
-  const height = texture(scans.height, scan).r as any;
-  // 去掉巨幅 positionNode 顶点位移防止网格撕裂锯齿，改用 2K 法线贴图与凹槽 AO 呈现真实细腻树皮质感
-  bark.normalNode = normalMap(texture(scans.normal, scan), vec2(1.15, 1.15)) as any;
-
-  const deep = smoothstep(0.55, 0.15, height) as any;
-  const crevice = smoothstep(0.08, 0.72, height).mul(0.62).add(0.38) as any;
-  const N = normalWorld as any;
-  const facingUp = smoothstep(-0.2, 0.75, N.y.add(N.z.mul(0.25))) as any;
-
-  let wood: any = texture(scans.colour, scan).rgb.mul(color(look.bark)).mul(1.22).mul(crevice);
-  const patch = smoothstep(0.24, 0.42, mx_fractal_noise_float(positionLocal.mul(12), 3, 2, 0.55).add(facingUp.mul(0.24)).sub(0.16)) as any;
-  const lobes = smoothstep(0.0, 0.28, mx_noise_float(positionLocal.mul(85))) as any;
-  const mossColor =
-    version === "amazon"
-      ? mix(color("#2d5a1c"), color("#548c30"), lobes)
-      : version === "sakura"
-        ? mix(color("#352c3f"), color("#5d5066"), lobes)
-        : mix(color("#213830"), color("#385d4a"), lobes);
-
-  wood = mix(wood, mossColor.mul(height.mul(0.42).add(0.55)), patch.mul(deep.oneMinus()).mul(version === "amazon" ? 0.42 : 0.5));
-  if (wet) wood = wood.mul(0.68);
-  bark.colorNode = wood;
-
-  const rough = texture(scans.rough, scan).r as any;
-  bark.roughnessNode = (version === "neon" ? rough.mul(0.34).add(0.15) : rough.mul(0.28).add(0.72)) as any;
-  // 注意：树皮绝不设 emissiveNode，彻底消除“树干自身发光”假感
+  // 使用原生 MeshStandardMaterial 完整释放真实照片树皮纹理、法线凹凸与粗糙度变化
+  const bark = new THREE.MeshStandardMaterial({
+    map: scans.colour,
+    normalMap: scans.normal,
+    normalScale: new THREE.Vector2(2.2, 2.2),
+    roughnessMap: scans.rough,
+    roughness: version === "neon" ? 0.45 : 0.94,
+    metalness: 0.02,
+    color: version === "amazon" ? new THREE.Color("#e6d8c5") : new THREE.Color("#687584")
+  });
 
   const leafMaterial = new THREE.MeshStandardNodeMaterial({
     side: THREE.DoubleSide,
-    roughness: version === "neon" ? 0.28 : version === "amazon" ? 0.48 : 0.56
+    roughness: version === "neon" ? 0.28 : 0.48
   });
   leafMaterial.alphaTest = 0.45;
   const lx = uv().x as any;
   const ly = uv().y.sub(0.5).mul(2) as any;
 
-  if (version === "sakura") {
-    const cx = lx.sub(0.5).mul(2) as any;
-    const cy = ly as any;
-    const rad = cx.mul(cx).add(cy.mul(cy)).sqrt() as any;
-    const ang = cy.atan(cx.add(1e-5)) as any;
-    const petalWave = sin(ang.mul(5)).mul(0.18).add(0.72) as any;
-    const inside = smoothstep(0.04, -0.02, rad.sub(petalWave)) as any;
-    leafMaterial.opacityNode = inside as any;
-    const blossom = mix(color("#ffb7d2"), color("#fff1f6"), smoothstep(0.15, 0.8, rad)) as any;
-    const center = smoothstep(0.28, 0.05, rad) as any;
-    const sakCol = mix(blossom, color("#ffd97d"), center.mul(0.7)) as any;
-    leafMaterial.colorNode = sakCol;
-    leafMaterial.emissiveNode = Fn(() => {
-      const V = normalize(cameraPosition.sub(positionWorld)) as any;
-      const through = pow(max(dot(V, sky.toLight.negate()), 0), 2.5) as any;
-      return sakCol.mul(sky.light.mul(through.mul(0.32).add(0.12)));
-    })() as any;
-  } else {
-    const teeth = fract(lx.mul(26)).sub(0.5).abs().mul(0.08) as any;
-    const half = pow(lx.mul(Math.PI).sin().max(0), 0.75).mul(float(1).sub(lx.mul(0.25))).mul(0.95).sub(teeth) as any;
-    const inside = smoothstep(0.02, -0.02, ly.abs().sub(half)) as any;
-    const bites = smoothstep(0.62, 0.6, mx_noise_float(vec3(lx.mul(7), ly.mul(4), positionWorld.x.mul(3).add(positionWorld.y.mul(5))))) as any;
-    leafMaterial.opacityNode = inside.mul(bites) as any;
-    const midrib = smoothstep(0.035, 0.0, ly.abs()) as any;
-    const veins = smoothstep(0.06, 0.0, fract(lx.mul(8).sub(ly.abs().mul(2.2))).sub(0.5).abs()).mul(smoothstep(0.05, 0.2, ly.abs())) as any;
-    let leaf: any = mix(color(look.leaf) as any, (color(look.leaf) as any).mul(vec3(1.18, 1.26, 0.92)), lx);
-    leaf = mix(leaf, leaf.mul(1.35).add(0.03), midrib.max(veins.mul(0.6)));
-    leafMaterial.colorNode = leaf;
-    leafMaterial.emissiveNode = Fn(() => {
-      const V = normalize(cameraPosition.sub(positionWorld)) as any;
-      const through = pow(max(dot(V, sky.toLight.negate()), 0), 3.0) as any;
-      return leaf.mul(sky.light).mul(sky.power).mul(through.mul(0.16).add(0.015));
-    })() as any;
-  }
+  const teeth = fract(lx.mul(26)).sub(0.5).abs().mul(0.08) as any;
+  const half = pow(lx.mul(Math.PI).sin().max(0), 0.75).mul(float(1).sub(lx.mul(0.25))).mul(0.95).sub(teeth) as any;
+  const inside = smoothstep(0.02, -0.02, ly.abs().sub(half)) as any;
+  const bites = smoothstep(0.62, 0.6, mx_noise_float(vec3(lx.mul(7), ly.mul(4), positionWorld.x.mul(3).add(positionWorld.y.mul(5))))) as any;
+  leafMaterial.opacityNode = inside.mul(bites) as any;
+  const midrib = smoothstep(0.035, 0.0, ly.abs()) as any;
+  const veins = smoothstep(0.06, 0.0, fract(lx.mul(8).sub(ly.abs().mul(2.2))).sub(0.5).abs()).mul(smoothstep(0.05, 0.2, ly.abs())) as any;
+  let leaf: any = mix(color(look.leaf) as any, (color(look.leaf) as any).mul(vec3(1.18, 1.26, 0.92)), lx);
+  leaf = mix(leaf, leaf.mul(1.35).add(0.03), midrib.max(veins.mul(0.6)));
+  leafMaterial.colorNode = leaf;
+  leafMaterial.emissiveNode = Fn(() => {
+    const V = normalize(cameraPosition.sub(positionWorld)) as any;
+    const through = pow(max(dot(V, sky.toLight.negate()), 0), 3.0) as any;
+    return leaf.mul(sky.light).mul(sky.power).mul(through.mul(0.16).add(0.015));
+  })() as any;
 
   const budMaterial = new THREE.MeshStandardNodeMaterial({ roughness: 0.7 });
   budMaterial.colorNode = mix(color(look.bark), color(look.accent), smoothstep(0, 3, positionLocal.y).mul(0.28)) as any;
 
   return { bark, leafMaterial, budMaterial };
-}
-
-function makeWoodTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = "#5c3b23";
-    ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 160; i++) {
-      const y = (i / 160) * 512;
-      ctx.strokeStyle = i % 3 === 0 ? "rgba(38, 22, 11, 0.34)" : "rgba(118, 78, 46, 0.26)";
-      ctx.lineWidth = 1 + (i % 4);
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      for (let x = 0; x <= 512; x += 32) {
-        ctx.lineTo(x, y + Math.sin(x * 0.025 + i * 0.7) * 4.5);
-      }
-      ctx.stroke();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
-
-function makeWallTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = "#c9bfa8";
-    ctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 1400; i++) {
-      const x = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-      const y = (Math.sin(i * 78.233) * 43758.5453) % 1;
-      ctx.fillStyle = i % 2 === 0 ? "rgba(90, 80, 68, 0.06)" : "rgba(255, 250, 240, 0.08)";
-      ctx.fillRect(Math.abs(x) * 256, Math.abs(y) * 256, 3, 3);
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
 type AuditBox = { id: string; min: [number, number, number]; max: [number, number, number] };
@@ -420,26 +326,18 @@ function boxesOverlap(a: AuditBox, b: AuditBox) {
   );
 }
 
-// 3D 全局空间占位与 AABB 碰撞自检（开发模式打印冲突校验）
 function runGardenSpatialAudit(auditItems: { scene: string; box: AuditBox }[]) {
   const webZone: AuditBox = { id: "web-active-zone", min: [-1.3, -1.25, -0.12], max: [1.15, 1.32, 0.12] };
   const trunkZone: AuditBox = { id: "amazon-main-trunk", min: [-3.9, -11, -3.5], max: [-2.2, 6.8, -1.8] };
   const conflicts: string[] = [];
 
   for (const item of auditItems) {
-    if (item.scene === "amazon") {
-      if (boxesOverlap(item.box, trunkZone)) conflicts.push(`${item.scene}:${item.box.id} <-> ${trunkZone.id}`);
-      if (boxesOverlap(item.box, webZone)) conflicts.push(`${item.scene}:${item.box.id} <-> ${webZone.id}`);
-    } else if (item.scene === "window") {
-      if (boxesOverlap(item.box, webZone)) conflicts.push(`${item.scene}:${item.box.id} <-> ${webZone.id}`);
-    }
+    if (boxesOverlap(item.box, trunkZone)) conflicts.push(`${item.scene}:${item.box.id} <-> ${trunkZone.id}`);
+    if (boxesOverlap(item.box, webZone)) conflicts.push(`${item.scene}:${item.box.id} <-> ${webZone.id}`);
   }
   if (import.meta.env.DEV) {
-    if (conflicts.length > 0) {
-      console.warn("[3D空间AABB自检] 发现冲突:", conflicts);
-    } else {
-      console.info("[3D空间AABB自检] 0 冲突 / 0 越界");
-    }
+    if (conflicts.length > 0) console.warn("[3D空间AABB自检] 发现冲突:", conflicts);
+    else console.info("[3D空间AABB自检] 0 冲突 / 0 越界");
   }
 }
 
@@ -447,15 +345,14 @@ function buildProps() {
   const disposeList: { dispose: () => void }[] = [];
   const auditItems: { scene: string; box: AuditBox }[] = [];
 
-  // A. 亚马逊雨林（自然白天）：远景气生绿藤 + 深景热带阔叶 + 枝干附生热带兰花（全部严格避开主干与蛛网）
+  // A. 亚马逊雨林：深景气生绿藤 + 深景热带阔叶 + 枝干表面附生热带兰花
   const amazonGroup = new THREE.Group();
-  const vineMat = new THREE.MeshStandardMaterial({ color: "#365f27", roughness: 0.76 });
+  const vineMat = new THREE.MeshStandardMaterial({ color: "#365f27", roughness: 0.78 });
   const frondMat = new THREE.MeshStandardMaterial({ color: "#2b6c2a", roughness: 0.56, side: THREE.DoubleSide });
   const orchidMat = new THREE.MeshStandardMaterial({ color: "#ff6e48", roughness: 0.45, side: THREE.DoubleSide });
   const orchidCoreMat = new THREE.MeshStandardMaterial({ color: "#ffe04a", roughness: 0.38 });
   disposeList.push(vineMat, frondMat, orchidMat, orchidCoreMat);
 
-  // 垂藤统一位于 z ∈ [-3.4, -2.7] 深层且避开主干 x < -2.0 范围
   const vineSpecs: [number, number, number, number][] = [
     [-1.55, 3.2, -2.95, 5.4],
     [1.88, 3.4, -2.75, 5.2],
@@ -491,7 +388,6 @@ function buildProps() {
   frondGeo.computeVertexNormals();
   disposeList.push(frondGeo);
 
-  // 大芭蕉阔叶推入 z < -3.7 深景并完全避开主干投影
   const frondPlaced: [[number, number, number], [number, number, number], number][] = [
     [[-4.7, -2.1, -4.1], [0.22, 0.48, -0.32], 1.15],
     [[3.65, -2.5, -3.95], [0.22, -0.4, 0.35], 1.2],
@@ -514,7 +410,6 @@ function buildProps() {
     });
   });
 
-  // 热带兰花精确采样 LIMBS 枝干外表面贴合生长，绝不浮空或穿心
   const petalGeo = new THREE.SphereGeometry(0.058, 10, 8);
   const coreGeo = new THREE.SphereGeometry(0.028, 10, 8);
   disposeList.push(petalGeo, coreGeo);
@@ -546,161 +441,7 @@ function buildProps() {
     amazonGroup.add(fl);
   }
 
-  // B. 全新室内场景：午后木窗（实木窗框 + 灰泥墙洞 + 后方十字窗棂 + 窗台小绿植）
-  const windowGroup = new THREE.Group();
-  const woodTex = makeWoodTexture();
-  const wallTex = makeWallTexture();
-  const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, color: "#6d482b", roughness: 0.62, metalness: 0.04 });
-  const darkWoodMat = new THREE.MeshStandardMaterial({ map: woodTex, color: "#442c1a", roughness: 0.68, metalness: 0.04 });
-  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, color: "#d5cbb8", roughness: 0.92, metalness: 0.0 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: "#fff6e5", transparent: true, opacity: 0.06, roughness: 0.08, metalness: 0.15, depthWrite: false });
-  const potMat = new THREE.MeshStandardMaterial({ color: "#b6613e", roughness: 0.78 });
-  const ivyMat = new THREE.MeshStandardMaterial({ color: "#3d7a3c", roughness: 0.5, side: THREE.DoubleSide });
-  disposeList.push(woodTex, wallTex, woodMat, darkWoodMat, wallMat, glassMat, potMat, ivyMat);
-
-  // 主窗框围合内孔：x ∈ [-1.45, 1.24], y ∈ [-1.28, 1.40]，刚好完整包住所有 6 根锚丝挂点
-  const leftFrame = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.04, 0.28), woodMat);
-  leftFrame.position.set(-1.57, 0.06, -0.02);
-  const rightFrame = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.04, 0.28), woodMat);
-  rightFrame.position.set(1.36, 0.06, -0.02);
-  const topFrame = new THREE.Mesh(new THREE.BoxGeometry(3.17, 0.24, 0.28), woodMat);
-  topFrame.position.set(-0.105, 1.52, -0.02);
-  const botFrame = new THREE.Mesh(new THREE.BoxGeometry(3.17, 0.22, 0.28), woodMat);
-  botFrame.position.set(-0.105, -1.39, -0.02);
-  // 厚实木窗台板
-  const sill = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.09, 0.56), darkWoodMat);
-  sill.position.set(-0.105, -1.51, 0.06);
-  disposeList.push(leftFrame.geometry, rightFrame.geometry, topFrame.geometry, botFrame.geometry, sill.geometry);
-  windowGroup.add(leftFrame, rightFrame, topFrame, botFrame, sill);
-
-  // 在 6 个 ANCHORS 处加精致木质窗角楔与连接窗框边缘的木榫小臂，确保 6 根锚丝全部物理系在窗框木件上，绝不浮空
-  const pegGeo = new THREE.CylinderGeometry(0.016, 0.02, 0.06, 8);
-  const strutGeo = new THREE.BoxGeometry(0.024, 0.024, 1);
-  disposeList.push(pegGeo, strutGeo);
-  for (let i = 0; i < 6; i++) {
-    const pt = anchorPoint(i);
-    const peg = new THREE.Mesh(pegGeo, darkWoodMat);
-    peg.position.set(pt[0], pt[1], pt[2]);
-    peg.rotation.x = Math.PI / 2;
-    windowGroup.add(peg);
-
-    // 找距该锚点最近的窗框内沿边界点，补上斜向木榫臂
-    const frameAnchors: THREE.Vector3[] = [
-      new THREE.Vector3(-1.45, THREE.MathUtils.clamp(pt[1], -1.28, 1.4), -0.02),
-      new THREE.Vector3(1.24, THREE.MathUtils.clamp(pt[1], -1.28, 1.4), -0.02),
-      new THREE.Vector3(THREE.MathUtils.clamp(pt[0], -1.45, 1.24), 1.4, -0.02),
-      new THREE.Vector3(THREE.MathUtils.clamp(pt[0], -1.45, 1.24), -1.28, -0.02)
-    ];
-    let nearest = frameAnchors[0];
-    let bestD = Infinity;
-    const anchorVec = new THREE.Vector3(pt[0], pt[1], pt[2]);
-    for (const fa of frameAnchors) {
-      const d = fa.distanceTo(anchorVec);
-      if (d < bestD) {
-        bestD = d;
-        nearest = fa;
-      }
-    }
-    if (bestD > 0.015) {
-      const mid = nearest.clone().lerp(anchorVec, 0.5);
-      const strut = new THREE.Mesh(strutGeo, darkWoodMat);
-      strut.position.copy(mid);
-      strut.scale.set(1, 1, bestD);
-      strut.lookAt(anchorVec);
-      windowGroup.add(strut);
-    }
-  }
-
-  // 外围灰泥墙洞（位于窗框外，不侵入视窗内部）
-  const wallLeft = new THREE.Mesh(new THREE.BoxGeometry(4.2, 9, 0.34), wallMat);
-  wallLeft.position.set(-3.79, 0.06, 0.01);
-  const wallRight = new THREE.Mesh(new THREE.BoxGeometry(4.2, 9, 0.34), wallMat);
-  wallRight.position.set(3.58, 0.06, 0.01);
-  const wallTop = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.6, 0.34), wallMat);
-  wallTop.position.set(-0.105, 3.44, 0.01);
-  const wallBot = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.6, 0.34), wallMat);
-  wallBot.position.set(-0.105, -3.35, 0.01);
-  disposeList.push(wallLeft.geometry, wallRight.geometry, wallTop.geometry, wallBot.geometry);
-  windowGroup.add(wallLeft, wallRight, wallTop, wallBot);
-
-  // 后方复古十字木格窗棂与轻反光玻璃（位于 z = -0.36，与蛛网平面留出 0.36m 净空）
-  const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.055, 2.74, 0.055), darkWoodMat);
-  mullionV.position.set(-0.105, 0.06, -0.36);
-  const mullionH = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.055, 0.055), darkWoodMat);
-  mullionH.position.set(-0.105, 0.18, -0.36);
-  const glassPane = new THREE.Mesh(new THREE.PlaneGeometry(2.72, 2.72), glassMat);
-  glassPane.position.set(-0.105, 0.06, -0.39);
-  disposeList.push(mullionV.geometry, mullionH.geometry, glassPane.geometry);
-  windowGroup.add(mullionV, mullionH, glassPane);
-  auditItems.push({ scene: "window", box: { id: "window-mullion-v", min: [-0.14, -1.31, -0.39], max: [-0.07, 1.43, -0.33] } });
-  auditItems.push({ scene: "window", box: { id: "window-mullion-h", min: [-1.48, 0.15, -0.39], max: [1.27, 0.21, -0.33] } });
-
-  // 右侧窗台陶土小花盆 + 常春藤微枝（放在右下窗台偏后 z = -0.25 避开网面）
-  const potGeo = new THREE.CylinderGeometry(0.11, 0.075, 0.16, 14);
-  const ivyLeafGeo = new THREE.CircleGeometry(0.036, 7);
-  disposeList.push(potGeo, ivyLeafGeo);
-  const pot = new THREE.Mesh(potGeo, potMat);
-  pot.position.set(1.02, -1.39, -0.24);
-  windowGroup.add(pot);
-  for (let k = 0; k < 7; k++) {
-    const a = (k / 7) * Math.PI * 2;
-    const lf = new THREE.Mesh(ivyLeafGeo, ivyMat);
-    lf.position.set(1.02 + Math.cos(a) * 0.09, -1.3 + (k % 2) * 0.04, -0.24 + Math.sin(a) * 0.09);
-    lf.rotation.set(-0.6 + (k % 3) * 0.2, a, 0.3);
-    windowGroup.add(lf);
-  }
-  auditItems.push({ scene: "window", box: { id: "window-pot", min: [0.89, -1.48, -0.37], max: [1.15, -1.24, -0.13] } });
-
-  // C. 月夜樱檐：左上方朱漆木飞檐 + 暖黄纸灯笼
-  const sakuraGroup = new THREE.Group();
-  const lacqMat = new THREE.MeshStandardNodeMaterial({ color: "#3d1216", roughness: 0.55 });
-  const tileMat = new THREE.MeshStandardNodeMaterial({ color: "#121524", roughness: 0.42, metalness: 0.2 });
-  const lanternMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.4 });
-  lanternMat.colorNode = color("#ffcf75") as any;
-  lanternMat.emissiveNode = color("#ff9b3d").mul(sin(time.mul(1.8)).mul(0.1).add(1.35)) as any;
-  disposeList.push(lacqMat, tileMat, lanternMat);
-
-  const beamGeo = new THREE.BoxGeometry(2.8, 0.14, 0.22);
-  const roofGeo = new THREE.BoxGeometry(3.1, 0.08, 0.85);
-  const tipGeo = new THREE.ConeGeometry(0.12, 0.55, 6);
-  const rafterGeo = new THREE.BoxGeometry(0.06, 0.05, 0.55);
-  const lanternGeo = new THREE.SphereGeometry(0.18, 20, 16);
-  const capGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.04, 14);
-  const cordGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.42, 6);
-  disposeList.push(beamGeo, roofGeo, tipGeo, rafterGeo, lanternGeo, capGeo, cordGeo);
-
-  const eave = new THREE.Group();
-  eave.position.set(-2.35, 2.38, -2.0);
-  eave.rotation.set(0.08, 0.28, 0.22);
-  const beam = new THREE.Mesh(beamGeo, lacqMat);
-  const roof = new THREE.Mesh(roofGeo, tileMat);
-  roof.position.set(0, 0.1, 0.05);
-  const tip = new THREE.Mesh(tipGeo, tileMat);
-  tip.position.set(1.56, 0.24, 0.28);
-  tip.rotation.z = -1.05;
-  eave.add(beam, roof, tip);
-
-  for (let i = -5; i <= 5; i++) {
-    const r = new THREE.Mesh(rafterGeo, lacqMat);
-    r.position.set(i * 0.25, -0.04, 0.18);
-    eave.add(r);
-  }
-
-  const lantern = new THREE.Group();
-  lantern.position.set(1.22, -0.42, 0.34);
-  const cord = new THREE.Mesh(cordGeo, lacqMat);
-  cord.position.y = 0.26;
-  const bodyL = new THREE.Mesh(lanternGeo, lanternMat);
-  bodyL.scale.set(0.9, 1.25, 0.9);
-  const topCap = new THREE.Mesh(capGeo, lacqMat);
-  topCap.position.y = 0.21;
-  const botCap = new THREE.Mesh(capGeo, lacqMat);
-  botCap.position.y = -0.21;
-  lantern.add(cord, bodyL, topCap, botCap);
-  eave.add(lantern);
-  sakuraGroup.add(eave);
-
-  // D. 霓虹温室：远景暗金属铁艺玻璃拱架
+  // B. 霓虹温室：远景暗金属铁艺玻璃拱架
   const neonGroup = new THREE.Group();
   const frameMat = new THREE.MeshStandardNodeMaterial({ color: "#1b2028", roughness: 0.28, metalness: 0.78 });
   const barGeo = new THREE.BoxGeometry(0.07, 9, 0.09);
@@ -722,22 +463,26 @@ function buildProps() {
   arch.position.set(0, 0.6, -3.35);
   neonGroup.add(arch);
 
-  return { amazonGroup, windowGroup, sakuraGroup, neonGroup, disposeList, auditItems };
+  return { amazonGroup, neonGroup, disposeList, auditItems };
 }
 
 export function Garden({ version, fine = 1 }: { version: Version; fine?: number }) {
   const look = LOOKS[version];
   const shapes = useMemo(() => grow(fine), [fine]);
   const scans = useMemo(() => loadScans(fine), [fine]);
-  const dressed = useMemo(() => OUTDOOR_KINDS.map((v) => dress(v, LOOKS[v], scans)), [scans]);
+  const dressed = useMemo(() => KINDS.map((v) => dress(v, LOOKS[v], scans)), [scans]);
   const props = useMemo(() => buildProps(), []);
 
   useEffect(() => {
     runGardenSpatialAudit(props.auditItems);
   }, [props]);
 
-  useDispose(scans.colour, scans.normal, scans.height, scans.rough);
-  const merged = useMemo(() => mergeGeometries(shapes.bark), [shapes]);
+  useDispose(scans.colour, scans.normal, scans.rough);
+  const merged = useMemo(() => {
+    const geo = mergeGeometries(shapes.bark);
+    geo.computeVertexNormals();
+    return geo;
+  }, [shapes]);
 
   const groups = useMemo(
     () =>
@@ -768,31 +513,17 @@ export function Garden({ version, fine = 1 }: { version: Version; fine?: number 
   return (
     <>
       {groups.map((group, i) => (
-        <primitive key={OUTDOOR_KINDS[i]} object={group} visible={!look.indoor && OUTDOOR_KINDS[i] === version} />
+        <primitive key={KINDS[i]} object={group} visible={KINDS[i] === version} />
       ))}
       <primitive object={props.amazonGroup} visible={version === "amazon"} />
-      <primitive object={props.windowGroup} visible={version === "window"} />
-      <primitive object={props.sakuraGroup} visible={version === "sakura"} />
       <primitive object={props.neonGroup} visible={version === "neon"} />
 
-      <directionalLight
-        position={version === "window" ? [-4.2, 4.8, -6] : sun.toArray()}
-        intensity={version === "amazon" ? look.lightPower * 1.15 : version === "window" ? 2.4 : look.lightPower * 1.3}
-        color={look.light}
-      />
-      <directionalLight
-        position={[1.8, 2.2, 6]}
-        intensity={version === "amazon" ? 0.65 : version === "window" ? 1.55 : 1.05}
-        color={version === "window" ? "#ffe8c6" : look.horizon}
-      />
-      <hemisphereLight
-        color={look.zenith}
-        groundColor={look.blots[1]}
-        intensity={version === "amazon" ? 0.85 : version === "window" ? 0.92 : 1.15}
-      />
+      <directionalLight position={sun.toArray()} intensity={version === "amazon" ? look.lightPower * 1.18 : look.lightPower * 1.3} color={look.light} />
+      <directionalLight position={[1.8, 2.2, 6]} intensity={version === "amazon" ? 0.72 : 1.05} color={look.horizon} />
+      <hemisphereLight color={look.zenith} groundColor={look.blots[1]} intensity={version === "amazon" ? 0.88 : 1.15} />
       <pointLight
-        position={version === "sakura" ? [-1.1, 1.9, -1.6] : version === "window" ? [0.6, 0.8, 1.8] : version === "amazon" ? [-1.5, 2.2, 2.5] : [-2.2, 1.2, -1.8]}
-        intensity={version === "sakura" ? 2.8 : version === "amazon" ? 0.9 : version === "window" ? 1.15 : 3.2}
+        position={version === "amazon" ? [-1.5, 2.2, 2.5] : [-2.2, 1.2, -1.8]}
+        intensity={version === "amazon" ? 0.9 : 3.2}
         distance={9}
         color={look.accent}
       />

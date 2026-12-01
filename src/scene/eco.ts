@@ -4,8 +4,8 @@ import { uniform } from "three/tsl";
 // 全局生态状态、两路神经脉冲波 uniforms、慢动作调度及断丝水雾队列
 
 export type PreyKind = "firefly" | "moth" | "beetle";
-export type PreyPhase = "approaching" | "trapped" | "wrapping" | "carrying" | "stored" | "consumed";
-export type SpiderActivity = "idle" | "alert" | "chasing" | "wrapping" | "returning" | "repairing";
+export type PreyPhase = "approaching" | "trapped" | "wrapping" | "carrying" | "stored" | "falling" | "escaped" | "consumed";
+export type SpiderActivity = "idle" | "alert" | "chasing" | "wrapping" | "returning" | "eating" | "repairing";
 
 export type PreyItem = {
   id: number;
@@ -17,6 +17,7 @@ export type PreyItem = {
   velocity: THREE.Vector3;
   age: number;
   wrap: number;
+  eatProgress: number;
   struggle: number;
   wingPhase: number;
   color: string;
@@ -116,7 +117,7 @@ function buildSnapshot(): EcoSnapshot {
     eatenCount: eco.eatenCount,
     repaired: eco.repaired,
     brokenCount: eco.brokenCount,
-    activePrey: eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed").length,
+    activePrey: eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed" && p.phase !== "falling" && p.phase !== "escaped").length,
     manualMode: eco.manualMode
   };
 }

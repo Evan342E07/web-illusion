@@ -9,7 +9,8 @@ const ACTIVITY_LABELS: Record<SpiderActivity, { text: string; color: string }> =
   alert: { text: "感知震动 · 锁定猎物", color: "#ff72c6" },
   chasing: { text: "高速追击猎物", color: "#ff9e5e" },
   wrapping: { text: "缓慢吐丝裹茧中", color: "#ffd86b" },
-  returning: { text: "拖往网面固定悬挂", color: "#9dff8a" },
+  returning: { text: "拖往旧茧旁悬挂", color: "#9dff8a" },
+  eating: { text: "正在享用旧丝茧", color: "#ffae6b" },
   repairing: { text: "巡检吐丝修补破网", color: "#5ef2ff" }
 };
 
@@ -54,7 +55,7 @@ export function Hud({
         <div className="eco-stats">
           <span>已食 {snap.eatenCount}</span>
           <span>·</span>
-          <span>挂茧 {snap.hasStoredCocoon ? "1/1" : "无"}</span>
+          <span>挂茧 {snap.storedCount}</span>
           <span>·</span>
           <span>断丝 {snap.brokenCount}</span>
         </div>
@@ -90,13 +91,13 @@ export function Hud({
           <h3>微距生态与光学技术</h3>
           <ul>
             <li>
-              <strong>中心单挂茧 · 吃一挂一</strong>：萤火虫、月神尾凤蛾、独角仙撞网触发低频 Bass Drop 与 0.22x 慢动作，蜘蛛缓慢裹丝后挂在网心正下方，下次捕食时先吃掉旧茧再换挂新粮。
+              <strong>邻位换挂 · 吃旧挂新</strong>：猎物裹成丝茧后先挂在旧茧旁，蜘蛛随即吃掉旧茧，再恢复警戒捕猎或主动巡检织网。
             </li>
             <li>
-              <strong>移动光束彩虹蛛丝</strong>：蛛网本身为清透素雅银白丝，随着镜头视角转动，斜射光束扫过的部位才会映照出物理衍射七彩丝光。
+              <strong>断丝物理响应</strong>：拉断丝线时，悬吊的丝茧会脱离重力下坠；蜘蛛绝不脱离蛛网，会自主寻路移往完好网位并立刻织补破口。
             </li>
             <li>
-              <strong>自主修网与水雾</strong>：断丝处迸发细碎水雾微珠；蜘蛛空闲时会自主织出荧光新丝修复网面。
+              <strong>移动光束彩虹蛛丝</strong>：蛛网本身为清透银白丝，仅在斜射光束随镜头扫过的局部区域映照出物理衍射七彩丝光。
             </li>
           </ul>
         </div>

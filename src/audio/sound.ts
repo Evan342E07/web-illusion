@@ -118,7 +118,7 @@ class SoundEngine {
   private applyAmbienceLevels() {
     if (!this.ctx || !this.windGain || !this.rainGain) return;
     const t = this.ctx.currentTime;
-    const windTarget = { amazon: 0.06, window: 0.035, sakura: 0.08, neon: 0.14 }[this.ambienceVersion];
+    const windTarget = { amazon: 0.06, neon: 0.14 }[this.ambienceVersion];
     const rainTarget = this.ambienceVersion === "neon" ? 0.16 : 0;
     this.windGain.gain.setTargetAtTime(windTarget, t, 0.45);
     this.rainGain.gain.setTargetAtTime(rainTarget, t, 0.45);
@@ -163,16 +163,10 @@ class SoundEngine {
     this.eventTimer -= delta;
     if (this.eventTimer > 0) return;
     const pan = Math.random() * 1.4 - 0.7;
-    if (this.ambienceVersion === "sakura") {
-      this.eventTimer = 8 + Math.random() * 10;
-      this.playHoot(0.16, 0.9 + Math.random() * 0.15, pan);
-    } else if (this.ambienceVersion === "amazon") {
+    if (this.ambienceVersion === "amazon") {
       this.eventTimer = 2.2 + Math.random() * 3.8;
       if (Math.random() < 0.6) this.playBird(0.12 + Math.random() * 0.08, 0.8 + Math.random() * 0.5, pan);
       else this.playDrip(0.08, 0.8 + Math.random() * 0.5, pan);
-    } else if (this.ambienceVersion === "window") {
-      this.eventTimer = 7 + Math.random() * 6;
-      this.playBird(0.06, 0.9 + Math.random() * 0.35, pan);
     } else {
       this.eventTimer = 5 + Math.random() * 8;
       this.playDrip(0.07, 0.9 + Math.random() * 0.4, pan);

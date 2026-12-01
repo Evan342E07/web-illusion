@@ -15,7 +15,7 @@ export const alarm = { node: -1, at: 0 };
 
 const SEGMENTS = [0.07, 0.3, 0.08, 0.24, 0.22, 0.09];
 const LENGTH = [1, 0.92, 0.64, 0.86];
-const AIM = [24, 54, 106, 150].map((d) => (d * Math.PI) / 180);
+const AIM = [26, 58, 102, 136].map((d) => (d * Math.PI) / 180);
 const SPAN = [0.85, 0.82, 0.76, 0.85];
 
 type KindSpec = { species: SpiderSpecies; body: number; leg: number; thick: number; topSpeed: number };
@@ -274,19 +274,20 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       const thornGeo = new THREE.ConeGeometry(1, 4.2, 8);
       geometries.push(thornGeo);
       for (const s of [-1, 1]) {
-        add(thornGeo, shell, [s * b * 0.45, -b * 0.12, b * 0.16], [b * 0.045, b * 0.06, b * 0.045], 0.15, -s * 1.18);
-        add(thornGeo, shell, [s * b * 0.52, -b * 0.32, b * 0.14], [b * 0.048, b * 0.075, b * 0.048], -0.15, -s * 1.38);
-        add(thornGeo, shell, [s * b * 0.24, -b * 0.58, b * 0.1], [b * 0.036, b * 0.055, b * 0.036], -0.95, -s * 0.55);
+        // 棘刺基座内收嵌入背甲缘，避免悬浮脱离腹壳
+        add(thornGeo, shell, [s * b * 0.36, -b * 0.14, b * 0.14], [b * 0.04, b * 0.056, b * 0.04], 0.15, -s * 1.18);
+        add(thornGeo, shell, [s * b * 0.42, -b * 0.3, b * 0.13], [b * 0.042, b * 0.068, b * 0.042], -0.15, -s * 1.38);
+        add(thornGeo, shell, [s * b * 0.18, -b * 0.48, b * 0.11], [b * 0.032, b * 0.05, b * 0.032], -0.95, -s * 0.55);
       }
     }
 
-    // 尾部 3 对精细小纺器圆锥凸起
-    const spinY = species === "tiger" ? -b * 0.8 : -b * 0.62;
+    // 尾部 3 对精细小纺器圆锥凸起（按品种真实腹尾轮廓紧贴表面）
+    const spinY = species === "jewel" ? -b * 0.52 : species === "tiger" ? -b * 0.79 : -b * 0.61;
     const spinGeo = new THREE.ConeGeometry(1, 2.2, 8);
     geometries.push(spinGeo);
     for (const s of [-1, 1]) {
-      add(spinGeo, shell, [s * b * 0.025, spinY, b * 0.058], [b * 0.017, b * 0.024, b * 0.017], Math.PI * 0.96, s * 0.12);
-      add(spinGeo, shell, [s * b * 0.012, spinY - b * 0.012, b * 0.048], [b * 0.012, b * 0.018, b * 0.012], Math.PI * 1.04, s * 0.06);
+      add(spinGeo, shell, [s * b * 0.022, spinY, b * 0.075], [b * 0.015, b * 0.021, b * 0.015], Math.PI * 0.96, s * 0.12);
+      add(spinGeo, shell, [s * b * 0.011, spinY - b * 0.01, b * 0.066], [b * 0.011, b * 0.016, b * 0.011], Math.PI * 1.04, s * 0.06);
     }
 
     const legCount = 8 * SEGMENTS.length + 2 * 3;
@@ -345,11 +346,14 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       heading: new THREE.Vector3(0, -1, 0),
       yaw: -Math.PI / 2,
       started: false,
-      aiMode: "idle" as "idle" | "alert" | "chasing" | "wrapping" | "returning" | "repairing",
+      aiMode: "idle" as "idle" | "alert" | "chasing" | "wrapping" | "returning" | "eating" | "repairing",
       preyId: -1,
+      eatTargetId: -1,
       storageNode: -1,
       alertTimer: 0,
       wrapTimer: 0,
+      eatTimer: 0,
+      lastEatSound: 0,
       idleSince: 0,
       repairSeg: -1,
       repairStage: "to_start" as "to_start" | "weaving",
@@ -395,6 +399,8 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       beamEnd: new THREE.Vector3(),
       joints: Array.from({ length: 7 }, () => new THREE.Vector3()),
       basis: new THREE.Matrix4(),
+      invBasis: new THREE.Matrix4(),
+      localJ: new THREE.Vector3(),
       q: new THREE.Quaternion(),
       m: new THREE.Matrix4(),
       s: new THREE.Vector3(),
@@ -465,8 +471,56 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
     const currentAnchorNode = () => (s.route.length > 1 ? s.route[Math.min(s.leg + 1, s.route.length - 1)] : (s.route[0] ?? web.hub));
 
-    const trappedPrey = eco.prey.find((pr) => pr.phase === "trapped");
-    const lockedPrey = eco.prey.find((pr) => pr.id === s.preyId && pr.phase !== "stored" && pr.phase !== "consumed");
+    const trappedPrey = eco.prey.find((pr) => pr.phase === "trapped" && web.isNodeOnWeb(pr.node));
+    const lockedPrey = eco.prey.find((pr) => pr.id === s.preyId && pr.phase !== "stored" && pr.phase !== "consumed" && pr.phase !== "falling" && pr.phase !== "escaped");
+
+    // 断丝归网安全护栏：无论玩家何时拉断蜘蛛周围或脚下的丝，绝不跟随掉落脱离蛛网，主动寻至最近有网处准备织补
+    const curNode = currentAnchorNode();
+    if (s.started && !web.isNodeOnWeb(curNode)) {
+      if (s.aiMode === "returning" && lockedPrey) {
+        lockedPrey.phase = "falling";
+        lockedPrey.age = 0;
+        lockedPrey.velocity.set((Math.random() - 0.5) * 0.25, -0.35, (Math.random() - 0.5) * 0.2);
+      }
+      const safeNode = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
+      s.preyId = -1;
+      s.eatTargetId = -1;
+      s.repairSeg = -1;
+      s.storageNode = -1;
+      s.aiMode = "idle";
+      s.idleSince = s.time - 1.8;
+      if (safeNode >= 0) {
+        node(safeNode, want);
+        s.route = [safeNode];
+        s.leg = 0;
+        s.u = 0;
+        s.home = true;
+        if (s.at.distanceTo(want) > legLength * 1.15) {
+          s.at.lerp(want, 0.55);
+        }
+        s.legs.forEach((leg) => {
+          if (leg.node >= 0 && !web.isNodeOnWeb(leg.node)) {
+            leg.node = -1;
+            leg.swing = -1;
+          }
+        });
+      }
+    } else if (s.route.length > 1 && s.leg < s.route.length - 1) {
+      const nextHop = s.route[s.leg + 1];
+      if (!web.isNodeOnWeb(nextHop)) {
+        const safeNode = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
+        if (safeNode >= 0) {
+          s.route = [safeNode];
+          s.leg = 0;
+          s.u = 0;
+          if (s.aiMode === "repairing") {
+            s.repairSeg = -1;
+            s.aiMode = "idle";
+            s.idleSince = s.time - 1.8;
+          }
+        }
+      }
+    }
 
     if (trappedPrey && (s.aiMode === "idle" || s.aiMode === "repairing")) {
       s.preyId = trappedPrey.id;
@@ -551,8 +605,9 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
         if (lockedPrey.wrap >= 1) {
           lockedPrey.phase = "carrying";
-          // 统一使用网心正下方唯一储粮点，实现「吃一个挂一个」
-          const targetNode = web.findCenterStorageNode();
+          // 若网面已有旧挂茧，把新茧放到旧茧旁边；否则放到网心正下方
+          const oldCocoon = eco.prey.find((pr) => pr !== lockedPrey && pr.phase === "stored" && web.isNodeOnWeb(pr.node));
+          const targetNode = oldCocoon ? web.findAdjacentStorageNode(oldCocoon.node) : web.findCenterStorageNode();
           const finalNode = targetNode >= 0 ? targetNode : lockedPrey.node;
           s.storageNode = finalNode;
           const route = web.path(lockedPrey.node, finalNode);
@@ -563,26 +618,29 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
             s.leg = 0;
             s.u = 0;
           } else {
-            // 若刚好就在中心挂点，吃掉已有挂茧后再挂上新茧
-            for (const oldPrey of eco.prey) {
-              if (oldPrey !== lockedPrey && oldPrey.phase === "stored") {
-                oldPrey.phase = "consumed";
-                oldPrey.age = 0;
-                eco.eatenCount += 1;
-              }
-            }
             lockedPrey.phase = "stored";
             lockedPrey.node = finalNode;
+            lockedPrey.eatProgress = 0;
             s.preyId = -1;
-            const homeRoute = web.path(finalNode, web.hub);
-            s.aiMode = "idle";
-            if (homeRoute.length > 1) {
-              s.route = homeRoute;
-              s.leg = 0;
-              s.u = 0;
-              s.home = true;
-            }
             sound.playChime(0.22, 0.9, s.at.x * 0.4);
+            if (oldCocoon && oldCocoon !== lockedPrey) {
+              // 放下新茧后，立即转向吃掉旁边的旧茧
+              s.aiMode = "eating";
+              s.eatTargetId = oldCocoon.id;
+              s.eatTimer = 0;
+              s.lastEatSound = s.time;
+            } else {
+              const homeTarget = web.isNodeOnWeb(web.hub) ? web.hub : web.findNearestWebNode(0, 0.1, 0);
+              const homeRoute = homeTarget >= 0 ? web.path(finalNode, homeTarget) : [];
+              s.aiMode = "idle";
+              s.idleSince = s.time;
+              if (homeRoute.length > 1) {
+                s.route = homeRoute;
+                s.leg = 0;
+                s.u = 0;
+                s.home = true;
+              }
+            }
             notifyEco(true);
           }
         }
@@ -590,6 +648,38 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     } else if (s.aiMode === "returning") {
       if (lockedPrey) {
         lockedPrey.position.copy(s.at).addScaledVector(s.heading, body * 0.44).addScaledVector(up, body * 0.08);
+      }
+    } else if (s.aiMode === "eating") {
+      // 正在进食旧丝茧（2.8 秒后消化移除，然后继续捕猎或织网）
+      const eatTarget = eco.prey.find((pr) => pr.id === s.eatTargetId && pr.phase === "stored");
+      if (!eatTarget || !web.isNodeOnWeb(eatTarget.node)) {
+        s.eatTargetId = -1;
+        s.aiMode = "idle";
+        s.idleSince = s.time - 1.4;
+      } else {
+        s.eatTimer += delta;
+        eatTarget.eatProgress = Math.min(1, s.eatTimer / 2.8);
+        node(eatTarget.node, want);
+        const faceEat = Math.atan2(want.y - s.at.y, want.x - s.at.x);
+        turn(faceEat, 7.5);
+        want.x -= Math.cos(faceEat) * body * 0.28;
+        want.y -= Math.sin(faceEat) * body * 0.28;
+        s.at.lerp(want, 1 - Math.exp(-delta * 8));
+
+        if (s.time - s.lastEatSound > 0.55) {
+          s.lastEatSound = s.time;
+          sound.playSilk(0.11, 0.78 + Math.random() * 0.22, s.at.x * 0.4);
+        }
+        if (s.eatTimer >= 2.8) {
+          eatTarget.phase = "consumed";
+          eatTarget.age = 0;
+          eco.eatenCount += 1;
+          s.eatTargetId = -1;
+          s.aiMode = "idle";
+          s.idleSince = s.time - 1.5;
+          triggerPulse(s.at.x, s.at.y, s.at.z, look.pulseColor, 0.55, 1.5);
+          notifyEco(true);
+        }
       }
     } else if (s.aiMode === "repairing") {
       const seg = s.repairSeg >= 0 ? web.segments[s.repairSeg] : null;
@@ -700,7 +790,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     }
 
     const isWeaving = s.aiMode === "repairing" && s.repairStage === "weaving";
-    const moving = !isWeaving && s.aiMode !== "wrapping" && s.aiMode !== "alert" && s.route.length > 1 && s.leg < s.route.length - 1;
+    const moving = !isWeaving && s.aiMode !== "wrapping" && s.aiMode !== "alert" && s.aiMode !== "eating" && s.route.length > 1 && s.leg < s.route.length - 1;
     let wanted = 0;
 
     if (isWeaving) {
@@ -747,30 +837,33 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           s.aiMode = "wrapping";
           s.wrapTimer = 0;
         } else if (s.aiMode === "returning") {
-          // 抵达中心挂载点：吃掉原有挂茧（若存在）后将新丝茧挂于中心位置，随后回网心
-          for (const oldPrey of eco.prey) {
-            if (oldPrey !== lockedPrey && oldPrey.phase === "stored") {
-              oldPrey.phase = "consumed";
-              oldPrey.age = 0;
-              eco.eatenCount += 1;
-            }
-          }
+          // 抵达储粮挂点放下新茧；若旁边已有旧挂茧则原地转向吃掉它，否则回安全网心
+          const oldCocoon = eco.prey.find((pr) => pr !== lockedPrey && pr.phase === "stored" && web.isNodeOnWeb(pr.node));
           if (lockedPrey) {
             lockedPrey.phase = "stored";
             lockedPrey.node = s.storageNode >= 0 ? s.storageNode : end;
+            lockedPrey.eatProgress = 0;
             triggerPulse(s.at.x, s.at.y, s.at.z, look.pulseColor, 0.7, 1.7);
             sound.playChime(0.22, 0.88, s.at.x * 0.4);
           }
           s.preyId = -1;
           s.storageNode = -1;
-          s.aiMode = "idle";
-          s.idleSince = s.time;
-          const homeRoute = web.path(end, web.hub);
-          if (homeRoute.length > 1) {
-            s.route = homeRoute;
-            s.leg = 0;
-            s.u = 0;
-            s.home = true;
+          if (oldCocoon && oldCocoon !== lockedPrey) {
+            s.aiMode = "eating";
+            s.eatTargetId = oldCocoon.id;
+            s.eatTimer = 0;
+            s.lastEatSound = s.time;
+          } else {
+            s.aiMode = "idle";
+            s.idleSince = s.time;
+            const homeTarget = web.isNodeOnWeb(web.hub) ? web.hub : web.findNearestWebNode(0, 0.1, 0);
+            const homeRoute = homeTarget >= 0 ? web.path(end, homeTarget) : [];
+            if (homeRoute.length > 1) {
+              s.route = homeRoute;
+              s.leg = 0;
+              s.u = 0;
+              s.home = true;
+            }
           }
           notifyEco(true);
         } else if (s.aiMode === "repairing" && s.repairStage === "to_start") {
@@ -789,7 +882,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         d.subVectors(s.at, d).setZ(0);
         if (d.lengthSq() > 1e-12) turn(Math.atan2(d.y, d.x), 7.2);
       }
-    } else if (!isWeaving && s.aiMode !== "wrapping" && s.aiMode !== "alert") {
+    } else if (!isWeaving && s.aiMode !== "wrapping" && s.aiMode !== "alert" && s.aiMode !== "eating") {
       const rest = s.route[0] ?? web.hub;
       node(rest, a);
       if (!s.started) s.at.copy(a);
@@ -797,7 +890,8 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       if (s.wait > 0) {
         s.wait -= delta;
         if (s.wait <= 0) {
-          const route = web.path(rest, web.hub);
+          const homeTarget = web.isNodeOnWeb(web.hub) ? web.hub : web.findNearestWebNode(0, 0.1, 0);
+          const route = homeTarget >= 0 ? web.path(rest, homeTarget) : [];
           if (route.length > 1) {
             s.route = route;
             s.leg = 0;
@@ -857,14 +951,59 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       const length = d.length();
       q.setFromUnitVectors(s3.y, d.divideScalar(Math.max(length, 1e-9)));
       parts.segments.setMatrixAt(slot, m.compose(from, q, s3.s.set(r, length, r)));
-      parts.joints.setMatrixAt(slot, m.compose(from, q, s3.s.setScalar(joint ? r * 1.25 : 0)));
+      parts.joints.setMatrixAt(slot, m.compose(from, q, s3.s.setScalar(joint ? r * 1.02 : 0)));
       slot++;
+    };
+
+    // 身体碰撞保护椭球参数（头胸 + 品种差异化腹部），防止任何腿关节或骨骼穿入蜘蛛体腔
+    s3.invBasis.copy(basis).invert();
+    const abCenterY = species === "tiger" ? -body * 0.36 : -body * 0.28;
+    const abCenterZ = species === "tiger" ? body * 0.11 : body * 0.12;
+    const abHalfX = (species === "jewel" ? 0.56 : species === "tiger" ? 0.33 : 0.43) * body;
+    const abHalfY = (species === "jewel" ? 0.32 : species === "tiger" ? 0.54 : 0.42) * body;
+    const abHalfZ = (species === "jewel" ? 0.24 : species === "tiger" ? 0.24 : 0.28) * body;
+    const pushJointOutOfBody = (worldPt: THREE.Vector3, legSide: number) => {
+      const l = s3.localJ.copy(worldPt).applyMatrix4(s3.invBasis);
+      let pushed = false;
+
+      // 1. 腹部椭球推出
+      const enx = l.x / abHalfX;
+      const eny = (l.y - abCenterY) / abHalfY;
+      const enz = (l.z - abCenterZ) / abHalfZ;
+      const ed2 = enx * enx + eny * eny + enz * enz;
+      if (ed2 < 1.0) {
+        const len = Math.max(1e-4, Math.sqrt(ed2));
+        const sc = 1.07 / len;
+        l.x = (Math.abs(l.x) < 1e-4 ? legSide * abHalfX * 0.2 : l.x) * sc;
+        if (l.x * legSide < abHalfX * 0.45 && l.y < -body * 0.05) {
+          l.x = legSide * abHalfX * 1.06;
+        }
+        l.y = abCenterY + (l.y - abCenterY) * sc;
+        l.z = abCenterZ + (l.z - abCenterZ) * sc;
+        pushed = true;
+      }
+
+      // 2. 头胸椭球推出
+      const cnx = l.x / (body * 0.24);
+      const cny = (l.y - body * 0.18) / (body * 0.29);
+      const cnz = (l.z - body * 0.06) / (body * 0.18);
+      const cd2 = cnx * cnx + cny * cny + cnz * cnz;
+      if (cd2 < 1.0) {
+        const len = Math.max(1e-4, Math.sqrt(cd2));
+        const sc = 1.06 / len;
+        l.x = (Math.abs(l.x) < 1e-4 ? legSide * body * 0.12 : l.x) * sc;
+        l.y = body * 0.18 + (l.y - body * 0.18) * sc;
+        l.z = body * 0.06 + (l.z - body * 0.06) * sc;
+        pushed = true;
+      }
+
+      if (pushed) worldPt.copy(l).applyMatrix4(basis);
     };
 
     s.legs.forEach((leg) => {
       const length = legLength * LENGTH[leg.k];
       const angle = AIM[leg.k] + (s.speed > 0.05 ? 0 : Math.sin(s.time * 0.7 + leg.k) * 0.03);
-      hip.set(Math.sin(AIM[leg.k] * 0.8) * body * 0.21 * leg.side, body * (0.24 - leg.k * 0.055), body * 0.06).applyMatrix4(basis);
+      hip.set(leg.side * body * 0.2, body * (0.25 - leg.k * 0.05), body * 0.055).applyMatrix4(basis);
 
       const reach = length * SPAN[leg.k];
       want
@@ -899,7 +1038,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const localSide = (relX * right.x + relY * right.y) * leg.side;
         const localFwd = relX * s.heading.x + relY * s.heading.y;
         const curAng = Math.atan2(localSide, localFwd);
-        const crossed = localSide < body * 0.18 || Math.hypot(relX, relY) < body * 0.45 || Math.abs(curAng - AIM[leg.k]) > 0.92;
+        const crossed = localSide < body * 0.22 || Math.hypot(relX, relY) < body * 0.45 || Math.abs(curAng - AIM[leg.k]) > 0.88;
 
         const urgent = strained || crossed;
         const ahead = s.legs.find((o) => o.side === leg.side && o.k === leg.k - 1);
@@ -924,7 +1063,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       const fxRel = safeFoot.x - s.at.x;
       const fyRel = safeFoot.y - s.at.y;
       const fSide = (fxRel * right.x + fyRel * right.y) * leg.side;
-      const minOutSide = body * 0.34;
+      const minOutSide = leg.k >= 2 ? Math.max(body * 0.34, abHalfX + body * 0.12) : body * 0.34;
       if (fSide < minOutSide) {
         safeFoot.addScaledVector(right, (minOutSide - fSide) * leg.side);
       }
@@ -974,10 +1113,12 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       at2(ax, ay, joints[4]);
       at2(ax + (fx - ax) * mt, ay + (fy - ay) * mt + L[5] * 0.15, joints[5]);
       at2(fx, fy, joints[6]);
+      for (let j = 1; j <= 6; j++) pushJointOutOfBody(joints[j], leg.side);
 
-      const r = body * 0.055 * thick;
-      const taper = [1.15, 1, 0.85, 0.8, 0.55, 0.38];
-      for (let n = 0; n < 6; n++) bone(joints[n], joints[n + 1], r * taper[n] * (species === "tiger" && n === 3 ? 1.45 : 1), n > 0);
+      // 所有蜘蛛品种腿部全面纤细化，比例优雅修长
+      const r = body * 0.032 * thick;
+      const taper = [1.05, 0.92, 0.78, 0.68, 0.48, 0.3];
+      for (let n = 0; n < 6; n++) bone(joints[n], joints[n + 1], r * taper[n] * (species === "tiger" && n === 3 ? 1.32 : 1), n > 0);
 
       let spine = s.legs.indexOf(leg) * 13;
       const spike = (base: THREE.Vector3, dir: THREE.Vector3, len: number, width: number) => {
@@ -990,7 +1131,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           const at = (k + 1) / 4;
           s3.b.lerpVectors(joints[n], joints[n + 1], at);
           s3.a.copy(d).multiplyScalar(0.62).addScaledVector(up, 0.5).addScaledVector(across, k % 2 ? 0.44 : -0.44);
-          spike(s3.b, s3.a, r * taper[n] * 2.6, r * taper[n] * 0.14);
+          spike(s3.b, s3.a, r * taper[n] * 2.5, r * taper[n] * 0.14);
         }
       }
       d.subVectors(joints[6], joints[5]).normalize();
@@ -1004,7 +1145,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       joints[1].set(side * body * 0.13, body * 0.55, body * (0.16 - tap * 0.03)).applyMatrix4(basis);
       joints[2].set(side * body * 0.12, body * (0.68 + tap * 0.02), body * (0.02 - tap * 0.1)).applyMatrix4(basis);
       joints[3].set(side * body * 0.1, body * 0.74, body * (-0.04 - tap * 0.08)).applyMatrix4(basis);
-      const r = body * 0.045;
+      const r = body * 0.025;
       bone(joints[0], joints[1], r, false);
       bone(joints[1], joints[2], r * 0.9, true);
       bone(joints[2], joints[3], r * 1.1, true);

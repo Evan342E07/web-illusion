@@ -585,7 +585,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
   };
 
   const spawnOne = (forcedKind?: PreyKind) => {
-    const activeCount = eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed").length;
+    const activeCount = eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed" && p.phase !== "falling" && p.phase !== "escaped").length;
     if (activeCount >= MAX_ACTIVE_PREY) return;
     const node = web.findReachableSpiralNode();
     if (node < 0) return;
@@ -607,6 +607,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
       velocity: new THREE.Vector3(),
       age: 0,
       wrap: 0,
+      eatProgress: 0,
       struggle: 1,
       wingPhase: Math.random() * 6,
       color: PREY_SPECS[kind].color,
@@ -642,7 +643,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
       spawnOne();
     }
 
-    // 手动清空当前中心丝茧
+    // 手动清空当前所有挂茧
     if (eco.clearStoredSignal !== lastClearSigRef.current) {
       lastClearSigRef.current = eco.clearStoredSignal;
       for (let i = eco.prey.length - 1; i >= 0; i--) {
@@ -655,7 +656,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
     }
 
     if (!eco.manualMode) {
-      const activeCount = eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed").length;
+      const activeCount = eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed" && p.phase !== "falling" && p.phase !== "escaped").length;
       if (activeCount === 0 && eco.activity === "idle") {
         autoTimerRef.current -= realDt;
         if (autoTimerRef.current <= 0) {
@@ -666,6 +667,8 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
     }
 
     const p = web.position;
+    const mainSet = web.getMainConnectedSet().visited;
+
     for (let i = eco.prey.length - 1; i >= 0; i--) {
       const item = eco.prey[i];
       const vis = visualsRef.current.get(item.id);
@@ -677,8 +680,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
       const nz = p[item.node * 3 + 2];
 
       if (item.phase === "consumed") {
-        // 旧挂茧被吃掉时沿悬丝平滑收缩淡出（0.6s）
-        const remain = Math.max(0, 1 - item.age / 0.6);
+        const remain = Math.max(0, 1 - item.age / 0.45);
         item.position.set(nx, ny, nz);
         if (vis) {
           vis.group.position.copy(item.position);
@@ -692,11 +694,68 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
         continue;
       }
 
+      if (item.phase === "falling") {
+        // 挂丝被拉断：丝茧脱离网面重力下坠并淡出销毁
+        item.velocity.y -= 6.2 * dt;
+        item.position.addScaledVector(item.velocity, dt);
+        if (vis) {
+          vis.group.position.copy(item.position);
+          vis.hangThread.visible = false;
+          vis.group.rotation.x += dt * 3.5;
+          vis.group.rotation.z += dt * 2.4;
+        }
+        if (item.position.y < -3.0) {
+          removeVisual(item.id);
+          eco.prey.splice(i, 1);
+          notifyEco(true);
+        }
+        continue;
+      }
+
+      if (item.phase === "escaped") {
+        item.position.addScaledVector(item.velocity, dt);
+        if (vis) {
+          vis.group.position.copy(item.position);
+          const flap = Math.sin(item.wingPhase) * (item.kind === "moth" ? 0.8 : 0.9);
+          vis.foreLeft.rotation.y = item.kind === "moth" ? flap : Math.PI + flap;
+          vis.foreRight.rotation.y = -flap;
+          if (vis.hindLeft && vis.hindRight) {
+            const hFlap = Math.sin(item.wingPhase - 0.5) * 0.6;
+            vis.hindLeft.rotation.y = hFlap;
+            vis.hindRight.rotation.y = -hFlap;
+          }
+          vis.group.rotation.set(0.25, 0, Math.sin(item.age * 6) * 0.22);
+        }
+        if (item.age > 1.8 || item.position.z > 4.2 || item.position.length() > 5.0) {
+          removeVisual(item.id);
+          eco.prey.splice(i, 1);
+          notifyEco(true);
+        }
+        continue;
+      }
+
       if (item.phase === "approaching") {
+        // 飞扑途中若目标节点因玩家拉断已脱网，立即重选有网螺旋节点或飞离
+        if (!web.isNodeOnWeb(item.node, mainSet)) {
+          const fallbackNode = web.findReachableSpiralNode();
+          if (fallbackNode >= 0) {
+            item.node = fallbackNode;
+            item.start.copy(item.position);
+            item.age = 0;
+          } else {
+            item.phase = "escaped";
+            item.age = 0;
+            item.velocity.set((Math.random() - 0.5) * 0.9, 0.85, 1.15);
+            continue;
+          }
+        }
+        const tx = p[item.node * 3];
+        const ty = p[item.node * 3 + 1];
+        const tz = p[item.node * 3 + 2];
         const flightDuration = 1.15;
         const k = Math.min(1, item.age / flightDuration);
         const ease = k * k * (3 - 2 * k);
-        item.position.lerpVectors(item.start, new THREE.Vector3(nx, ny, nz), ease);
+        item.position.lerpVectors(item.start, new THREE.Vector3(tx, ty, tz), ease);
         item.position.x += Math.sin(k * Math.PI * 2) * 0.12 * (1 - k);
         item.position.y += Math.sin(k * Math.PI) * 0.16;
 
@@ -705,14 +764,21 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
           item.age = 0;
           const impact = item.kind === "beetle" ? 0.055 : item.kind === "moth" ? 0.04 : 0.028;
           web.applyImpulse(item.node, (Math.random() - 0.5) * 0.01, -impact * 0.35, -impact);
-          triggerPulse(nx, ny, nz, look.pulseColor, 1.35, 2.35);
+          triggerPulse(tx, ty, tz, look.pulseColor, 1.35, 2.35);
           triggerSlowmo(item.position, eco.slowmoEnabled);
-          sound.playBassDrop(nx * 0.4);
-          sound.playPluck(0.42, 0.72 + Math.random() * 0.15, nx * 0.4);
+          sound.playBassDrop(tx * 0.4);
+          sound.playPluck(0.42, 0.72 + Math.random() * 0.15, tx * 0.4);
           notifyEco(true);
         }
       } else if (item.phase === "trapped") {
-        // 锁定紧贴丝线节点，微幅挣扎抖动不浮空
+        // 防止脱网 Bug：节点不再连通于主网时，立刻飞离逃脱
+        if (!web.isNodeOnWeb(item.node, mainSet)) {
+          item.phase = "escaped";
+          item.age = 0;
+          item.velocity.set((Math.random() - 0.5) * 0.9, 0.85, 1.15);
+          notifyEco(true);
+          continue;
+        }
         item.position.set(nx, ny, nz);
         const amp = (item.kind === "beetle" ? 0.0085 : item.kind === "moth" ? 0.0055 : 0.0038) * item.struggle;
         if (Math.random() < dt * 24) {
@@ -735,10 +801,29 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
           }
         }
       } else if (item.phase === "wrapping") {
+        if (!web.isNodeOnWeb(item.node, mainSet)) {
+          if (item.wrap >= 0.65) {
+            item.phase = "falling";
+            item.velocity.set((Math.random() - 0.5) * 0.25, -0.35, (Math.random() - 0.5) * 0.2);
+          } else {
+            item.phase = "escaped";
+            item.velocity.set((Math.random() - 0.5) * 0.9, 0.85, 1.15);
+          }
+          item.age = 0;
+          notifyEco(true);
+          continue;
+        }
         item.position.set(nx, ny, nz);
         item.struggle = Math.max(0.08, 1 - item.wrap);
       } else if (item.phase === "stored") {
-        // 组原点即为节点挂接点，悬丝顶部从 (0,0,0) 向下连接茧体，视觉完全不浮空
+        // 挂茧丝被拉断：立刻转为 falling 重力掉落，绝不滞空
+        if (!web.isNodeOnWeb(item.node, mainSet)) {
+          item.phase = "falling";
+          item.age = 0;
+          item.velocity.set((Math.random() - 0.5) * 0.22, -0.32, (Math.random() - 0.5) * 0.18);
+          notifyEco(true);
+          continue;
+        }
         item.position.set(nx, ny, nz);
         web.applyImpulse(item.node, 0, -0.00014 * dt * 60, 0);
       }
@@ -766,13 +851,15 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
         } else if (item.phase === "trapped") {
           vis.group.rotation.set(Math.sin(item.age * 24) * 0.18, Math.cos(item.age * 18) * 0.18, Math.sin(item.age * 4) * 0.42);
         } else if (item.phase === "stored") {
-          // 以顶部悬丝节点为枢轴随风轻柔摇曳
-          vis.group.rotation.set(Math.sin(web.time * 1.8 + item.id) * 0.08, 0, Math.cos(web.time * 1.4 + item.id) * 0.1);
+          const chew = item.eatProgress > 0 ? Math.sin(item.age * 35) * 0.06 : 0;
+          vis.group.rotation.set(Math.sin(web.time * 1.8 + item.id) * 0.08 + chew, 0, Math.cos(web.time * 1.4 + item.id) * 0.1);
         }
 
         if (item.wrap > 0.01) {
           vis.cocoon.visible = true;
-          const cw = item.size * (0.45 + item.wrap * 0.72);
+          vis.hangThread.visible = item.phase !== "carrying";
+          const eatShrink = item.eatProgress > 0 ? Math.max(0.16, 1 - item.eatProgress * 0.84) : 1;
+          const cw = item.size * (0.45 + item.wrap * 0.72) * eatShrink;
           const hangLen = item.phase === "stored" ? item.size * 0.68 : item.size * 0.2;
           vis.cocoon.scale.setScalar(1);
           vis.cocoonBody.scale.set(cw * 0.68, cw * 0.88, cw * 0.68);
