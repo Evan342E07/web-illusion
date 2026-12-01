@@ -285,7 +285,14 @@ export class Web {
     return visited[nodeIdx] === 1;
   }
 
-  // 在主网连通非固定节点中查找离指定坐标最近的安全节点
+  // 判断节点是否可作为修网起点/驻留点（主网连通活点，或 6 个外框树枝固定锚点）
+  isRepairAnchorReady(nodeIdx: number, mainSet?: Uint8Array) {
+    if (nodeIdx < 0 || nodeIdx >= this.count) return false;
+    const visited = mainSet ?? this.getMainConnectedSet().visited;
+    return visited[nodeIdx] === 1;
+  }
+
+  // 在主网连通非固定节点中查找离指定坐标最近的安全节点（全网 0 丝时退回最近树枝锚点）
   findNearestWebNode(x: number, y: number, z: number, avoid = -1) {
     const { visited } = this.getMainConnectedSet();
     const p = this.position;
@@ -303,7 +310,22 @@ export class Web {
       return best;
     };
     const res = search(avoid);
-    return res >= 0 ? res : search(-1);
+    if (res >= 0) return res;
+    const nonPinnedAny = search(-1);
+    if (nonPinnedAny >= 0) return nonPinnedAny;
+
+    // 兜底：当全网已被彻底撕光无任何非固定活点时，选择离当前位置最近的树枝固定锚点起手重建
+    let bestPin = -1;
+    let bestPinD2 = Infinity;
+    for (let i = 0; i < this.count; i++) {
+      if (!this.pinned[i]) continue;
+      const d2 = (p[i * 3] - x) ** 2 + (p[i * 3 + 1] - y) ** 2 + (p[i * 3 + 2] - z) ** 2;
+      if (d2 < bestPinD2) {
+        bestPinD2 = d2;
+        bestPin = i;
+      }
+    }
+    return bestPin;
   }
 
   // 计算主网连通非固定节点的稳定均值中心（用于相机安全回正而不随掉落断丝偏移）
@@ -597,7 +619,7 @@ export class Web {
       out.set(0, 0, 0);
       return out;
     }
-    const useLive = this.isNodeOnWeb(nodeIdx, mainSet);
+    const useLive = this.pinned[nodeIdx] === 1 || this.isNodeOnWeb(nodeIdx, mainSet);
     const src = useLive ? this.position : this.restPosition;
     const o = nodeIdx * 3;
     out.set(src[o], src[o + 1], src[o + 2]);
@@ -833,6 +855,7 @@ export class Web {
   }
 
   path(from: number, to: number) {
+    if (from < 0 || from >= this.count || to < 0 || to >= this.count) return [];
     const came = new Int32Array(this.count).fill(-1);
     came[from] = from;
     const queue = [from];
@@ -843,7 +866,8 @@ export class Web {
         const seg = this.segments[s];
         if (!seg.alive) continue;
         const m = seg.a === n ? seg.b : seg.a;
-        if (came[m] >= 0 || this.pinned[m]) continue;
+        // 允许以固定锚点作为起点或终点，但不在途中穿过其他固定锚点
+        if (came[m] >= 0 || (this.pinned[m] && m !== to)) continue;
         came[m] = n;
         queue.push(m);
       }
