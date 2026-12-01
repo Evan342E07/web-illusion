@@ -115,7 +115,8 @@ export const eco = {
   slowmoDuration: 0.95,
   slowmoFocus: new THREE.Vector3(0, 0, 0),
   spawnSignal: 0,
-  clearStoredSignal: 0
+  clearStoredSignal: 0,
+  resetCameraSignal: 0
 };
 
 let snapshot: EcoSnapshot = {
@@ -281,6 +282,10 @@ export function requestSpawnPrey() {
 
 export function requestClearStored() {
   eco.clearStoredSignal += 1;
+}
+
+export function requestResetCamera() {
+  eco.resetCameraSignal += 1;
 }
 
 export function resetEcoForWeb() {

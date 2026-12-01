@@ -100,8 +100,13 @@ function RigAndInteraction({
   const dragPoint = useMemo(() => new THREE.Vector3(), []);
   const camDir = useMemo(() => new THREE.Vector3(), []);
   const pinchOffset = useMemo(() => new THREE.Vector3(), []);
+  const resetTargetPos = useMemo(() => new THREE.Vector3(), []);
   const activePointers = useRef(new Set<number>());
   const pinchState = useRef({ active: false, dist: 0 });
+  const isPortraitRef = useRef(typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false);
+  const resetAnim = useRef(0);
+  const lastResetSig = useRef(eco.resetCameraSignal);
+  const tapState = useRef({ lastAt: 0, x: 0, y: 0, downX: 0, downY: 0 });
   const pull = useRef({
     node: -1,
     start: new THREE.Vector3(),
@@ -110,6 +115,7 @@ function RigAndInteraction({
     pointerId: -1
   });
   const reach = useMemo(() => (typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 0.028 : 0.0085), []);
+  const getDefaultCam = useCallback((portrait: boolean): [number, number, number] => (portrait ? [0.04, 0.04, 4.95] : [0.16, 0.06, 3.05]), []);
 
   useEffect(() => {
     const getNdc = (e: PointerEvent) => {
@@ -129,7 +135,12 @@ function RigAndInteraction({
     };
 
     const onDown = (e: PointerEvent) => {
+      resetAnim.current = 0;
       activePointers.current.add(e.pointerId);
+      if (e.pointerType === "touch") {
+        tapState.current.downX = e.clientX;
+        tapState.current.downY = e.clientY;
+      }
       // 手机端多指触控时立刻释放拨丝抓取并交出控制权，防止阻断双指缩放
       if (activePointers.current.size >= 2 || pinchState.current.active) {
         if (pull.current.pointerId >= 0) releaseGrab();
@@ -216,6 +227,7 @@ function RigAndInteraction({
 
     // 原生双指捏合缩放：无论首指是否正按在蛛丝上，双指一落下即直接平滑缩放相机视距
     const onTouchStart = (e: TouchEvent) => {
+      resetAnim.current = 0;
       if (e.touches.length >= 2) {
         e.preventDefault();
         pinchState.current.active = true;
@@ -249,21 +261,46 @@ function RigAndInteraction({
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      const wasPinch = pinchState.current.active;
       if (e.touches.length < 2 && pinchState.current.active) {
         pinchState.current.active = false;
         pinchState.current.dist = 0;
         if (pull.current.pointerId < 0) controls.enabled = true;
       }
       if (e.touches.length === 0) {
+        if (!wasPinch && pull.current.pointerId < 0 && e.changedTouches.length === 1) {
+          const t = e.changedTouches[0];
+          const moved = Math.hypot(t.clientX - tapState.current.downX, t.clientY - tapState.current.downY);
+          const now = performance.now();
+          if (moved < 12) {
+            if (now - tapState.current.lastAt < 300 && Math.hypot(t.clientX - tapState.current.x, t.clientY - tapState.current.y) < 32) {
+              resetAnim.current = 0.45;
+              tapState.current.lastAt = 0;
+            } else {
+              tapState.current.lastAt = now;
+              tapState.current.x = t.clientX;
+              tapState.current.y = t.clientY;
+            }
+          }
+        }
         activePointers.current.clear();
         if (pull.current.pointerId < 0) controls.enabled = true;
       }
     };
 
+    // 全局拦截任何落到非画布区域（如信息卡片）的双指捏合手势，彻底防止浏览器把整张网页缩放偏走
+    const onWindowTouchBlock = (e: TouchEvent) => {
+      if (e.touches.length >= 2) e.preventDefault();
+    };
+    const onGestureBlock = (e: Event) => {
+      e.preventDefault();
+    };
+    const onResize = () => {
+      isPortraitRef.current = window.innerHeight > window.innerWidth;
+    };
+
     const onDblClick = () => {
-      camera.position.set(...defaultCamPos);
-      controls.target.set(0, 0, 0);
-      controls.update();
+      resetAnim.current = 0.45;
     };
 
     dom.addEventListener("pointerdown", onDown);
@@ -275,6 +312,12 @@ function RigAndInteraction({
     dom.addEventListener("touchend", onTouchEnd, { passive: true, capture: true });
     dom.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
     dom.addEventListener("dblclick", onDblClick);
+    window.addEventListener("touchstart", onWindowTouchBlock, { passive: false, capture: true });
+    window.addEventListener("touchmove", onWindowTouchBlock, { passive: false, capture: true });
+    window.addEventListener("gesturestart", onGestureBlock, { passive: false, capture: true });
+    window.addEventListener("gesturechange", onGestureBlock, { passive: false, capture: true });
+    window.addEventListener("gestureend", onGestureBlock, { passive: false, capture: true });
+    window.addEventListener("resize", onResize);
     return () => {
       dom.removeEventListener("pointerdown", onDown);
       dom.removeEventListener("pointermove", onMove);
@@ -285,12 +328,16 @@ function RigAndInteraction({
       dom.removeEventListener("touchend", onTouchEnd, true);
       dom.removeEventListener("touchcancel", onTouchEnd, true);
       dom.removeEventListener("dblclick", onDblClick);
+      window.removeEventListener("touchstart", onWindowTouchBlock, true);
+      window.removeEventListener("touchmove", onWindowTouchBlock, true);
+      window.removeEventListener("gesturestart", onGestureBlock, true);
+      window.removeEventListener("gesturechange", onGestureBlock, true);
+      window.removeEventListener("gestureend", onGestureBlock, true);
+      window.removeEventListener("resize", onResize);
     };
   }, [camera, controls, defaultCamPos, dom, dragPlane, dragPoint, camDir, look.pulseColor, pinchOffset, raycaster, reach, web]);
 
   const scratch = useMemo(() => new THREE.Vector3(), []);
-  const wasSlowmo = useRef(false);
-  const recenter = useRef(0);
   const storm = useRef({ next: 5, flash: 0, thunder: -1 });
 
   useFrame((_, rawDelta) => {
@@ -332,38 +379,43 @@ function RigAndInteraction({
       sky.flash.value = 0;
     }
 
-    // 慢动作子弹时间期间相机微焦距呼吸 + 钳制焦点缓移；慢动作结束时平滑回正至稳定主网中心，平时保持细腻微距记录片呼吸动感
-    const baseFov = defaultCamPos[2] > 4 ? 46 : 36;
+    // 监听一键复位信号，以及慢动作后持久平滑回正并硬钳制 controls.target，彻底防止相机偏移出全网
+    if (eco.resetCameraSignal !== lastResetSig.current) {
+      lastResetSig.current = eco.resetCameraSignal;
+      resetAnim.current = 0.45;
+    }
+
+    const baseFov = isPortraitRef.current ? 46 : 36;
     const targetFov = eco.slowmoTimer > 0 ? baseFov - 2.2 : baseFov;
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-realDelta * 6));
       camera.updateProjectionMatrix();
     }
-    if (eco.slowmoTimer > 0) {
-      wasSlowmo.current = true;
-      recenter.current = 0;
+
+    if (resetAnim.current > 0) {
+      resetAnim.current = Math.max(0, resetAnim.current - realDelta);
+      const [dx, dy, dz] = getDefaultCam(isPortraitRef.current);
+      const k = 1 - Math.exp(-realDelta * 10);
+      resetTargetPos.set(dx, dy, dz);
+      camera.position.lerp(resetTargetPos, k);
+      controls.target.lerp(scratch.set(0, 0, 0), k);
+    } else if (eco.slowmoTimer > 0) {
       scratch.set(
-        THREE.MathUtils.clamp(eco.slowmoFocus.x, -0.75, 0.75),
-        THREE.MathUtils.clamp(eco.slowmoFocus.y, -0.7, 0.7),
-        THREE.MathUtils.clamp(eco.slowmoFocus.z, -0.25, 0.25)
+        THREE.MathUtils.clamp(eco.slowmoFocus.x, -0.38, 0.38),
+        THREE.MathUtils.clamp(eco.slowmoFocus.y, -0.36, 0.36),
+        THREE.MathUtils.clamp(eco.slowmoFocus.z, -0.15, 0.15)
       );
       controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 4));
     } else {
-      if (wasSlowmo.current) {
-        wasSlowmo.current = false;
-        recenter.current = 1.1;
-      }
-      if (recenter.current > 0) {
-        recenter.current = Math.max(0, recenter.current - realDelta);
-        web.getStableWebCenter(scratch);
-        controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 3.5));
-      } else if (pull.current.pointerId < 0 && !pinchState.current.active && controls.target.lengthSq() < 0.01) {
-        const gustOsc = Math.sin(t * 0.45) * 0.012 + Math.sin(t * 1.15) * Math.min(1, settings.wind) * 0.003;
-        const vertOsc = Math.cos(t * 0.36) * 0.009;
-        scratch.set(gustOsc, vertOsc, 0);
-        controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 2.2));
-      }
+      const gustOsc = pull.current.pointerId < 0 && !pinchState.current.active ? Math.sin(t * 0.45) * 0.012 + Math.sin(t * 1.15) * Math.min(1, settings.wind) * 0.003 : 0;
+      const vertOsc = pull.current.pointerId < 0 && !pinchState.current.active ? Math.cos(t * 0.36) * 0.009 : 0;
+      scratch.set(gustOsc, vertOsc, 0);
+      controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 3.0));
     }
+
+    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -0.45, 0.45);
+    controls.target.y = THREE.MathUtils.clamp(controls.target.y, -0.42, 0.42);
+    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -0.2, 0.2);
     controls.update();
   });
 

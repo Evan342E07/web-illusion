@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { sound } from "../audio/sound";
-import { getEcoSnapshot, requestClearStored, requestSpawnPrey, subscribeEco, type PreyKind, type SpiderActivity } from "../scene/eco";
+import { getEcoSnapshot, requestClearStored, requestResetCamera, requestSpawnPrey, subscribeEco, type PreyKind, type SpiderActivity } from "../scene/eco";
 import type { SceneSettings } from "../scene/TensionScene";
 import { SPECIES_OPTIONS, VERSIONS, type QualityTier, type SpeciesChoice, type Version } from "../scene/versions";
 import { canvasRecorder, formatDuration } from "../utils/recorder";
@@ -260,18 +260,23 @@ export function Hud({
         {isTouch ? "单指拨动蛛丝 · 空白处旋转 · 双指缩放" : "左键拖拽蛛丝拨动或拉断 · 空白处旋转 / 滚轮缩放 · 双击复位视角 · 按 F 投放猎物"}
       </div>
 
-      {/* 右下角纯净 60fps 录屏悬浮胶囊 */}
+      {/* 右下角纯净 60fps 录屏与复位视角悬浮胶囊 */}
       <div className="record-dock">
         {rec.notice ? <div className="record-toast">{rec.notice}</div> : null}
-        <button
-          type="button"
-          className={`record-fab ${rec.recording ? "recording" : ""}`}
-          onClick={() => canvasRecorder.toggle()}
-          title="录制纯净 60fps 3D 高清画面与音效（不含界面按钮）"
-        >
-          <span className="rec-dot" />
-          {rec.recording ? `${formatDuration(rec.elapsedSec)} 停止` : "录屏"}
-        </button>
+        <div className="fab-row">
+          <button type="button" className="reset-fab" onClick={() => requestResetCamera()} title="一键回到全网居中全景视角">
+            复位视角
+          </button>
+          <button
+            type="button"
+            className={`record-fab ${rec.recording ? "recording" : ""}`}
+            onClick={() => canvasRecorder.toggle()}
+            title="录制纯净 60fps 3D 高清画面与音效（不含界面按钮）"
+          >
+            <span className="rec-dot" />
+            {rec.recording ? `${formatDuration(rec.elapsedSec)} 停止` : "录屏"}
+          </button>
+        </div>
       </div>
     </div>
   );
