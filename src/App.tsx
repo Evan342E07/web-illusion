@@ -15,8 +15,8 @@ const INITIAL_SETTINGS: SceneSettings = {
   preyKind: "random",
   slowmo: true,
   autoRepair: true,
-  dewScale: 1.0,
-  wind: 0.6,
+  dewScale: 2.0,
+  wind: 2.0,
   quality: defaultQuality(),
   respinKey: 1
 };

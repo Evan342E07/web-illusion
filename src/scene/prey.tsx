@@ -572,7 +572,7 @@ function createPreyVisual(kind: PreyKind) {
 export function PreyManager({ web, look, active }: { web: Web; look: Look; active: boolean }) {
   const container = useMemo(() => new THREE.Group(), []);
   const visualsRef = useRef(new Map<number, ReturnType<typeof createPreyVisual>>());
-  const autoTimerRef = useRef(4.5);
+  const autoTimerRef = useRef(9.5);
   const lastSpawnSigRef = useRef(eco.spawnSignal);
   const lastClearSigRef = useRef(eco.clearStoredSignal);
 
@@ -661,7 +661,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
         autoTimerRef.current -= realDt;
         if (autoTimerRef.current <= 0) {
           spawnOne();
-          autoTimerRef.current = 11 + Math.random() * 6;
+          autoTimerRef.current = 16 + Math.random() * 6;
         }
       }
     }

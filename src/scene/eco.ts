@@ -81,7 +81,7 @@ export const eco = {
   manualMode: false,
   slowmoEnabled: true,
   autoRepair: true,
-  dewScale: 1.0,
+  dewScale: 2.0,
   preferredPrey: "random" as "random" | PreyKind,
   timeScale: 1,
   slowmoTimer: 0,

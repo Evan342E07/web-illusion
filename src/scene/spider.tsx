@@ -704,10 +704,10 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           }
         } else {
           const span = Math.max(0.05, rawSpan);
-          s.weaveProgress += (topSpeed * 0.55 * delta) / span;
+          s.weaveProgress += (topSpeed * 1.25 * delta) / span;
           s.at.lerpVectors(s.weaveFrom, s.weaveTo, Math.min(1, s.weaveProgress));
           d.subVectors(s.weaveTo, s.weaveFrom).setZ(0);
-          if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 8);
+          if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 11);
 
           spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
           beamEnd.copy(s.weaveFrom);
@@ -724,7 +724,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
             s.u = 0;
             s.repairSeg = -1;
             s.aiMode = "idle";
-            s.idleSince = s.time - 1.3;
+            s.idleSince = s.time - 0.6;
             notifyEco(true);
           }
         }
@@ -748,7 +748,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
       const movingIdle = s.route.length > 1 && s.leg < s.route.length - 1;
       if (!movingIdle && s.wait <= 0 && eco.autoRepair) {
-        if (s.time - s.idleSince > 2.0) {
+        if (s.time - s.idleSince > 0.9) {
           const broken = web.getBrokenSegments();
           if (broken.length > 0) {
             const fromNode = currentAnchorNode();
@@ -809,14 +809,14 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     let wanted = 0;
 
     if (isWeaving) {
-      wanted = topSpeed * 0.55;
+      wanted = topSpeed * 1.25;
     } else if (moving) {
       if (s.aiMode === "chasing") {
         wanted = topSpeed * 1.32;
       } else if (s.aiMode === "returning") {
         wanted = topSpeed * 0.58;
       } else if (s.aiMode === "repairing") {
-        wanted = topSpeed * 0.72;
+        wanted = topSpeed * 1.35;
       } else {
         if (s.frozen > 0) s.frozen -= delta;
         else {
