@@ -3,6 +3,7 @@ import { sound } from "../audio/sound";
 import { getEcoSnapshot, requestClearStored, requestSpawnPrey, subscribeEco, type PreyKind, type SpiderActivity } from "../scene/eco";
 import type { SceneSettings } from "../scene/TensionScene";
 import { SPECIES_OPTIONS, VERSIONS, type QualityTier, type SpeciesChoice, type Version } from "../scene/versions";
+import { canvasRecorder, formatDuration } from "../utils/recorder";
 
 const ACTIVITY_LABELS: Record<SpiderActivity, { text: string; color: string }> = {
   idle: { text: "网心潜伏待命", color: "#8bd3ff" },
@@ -32,6 +33,7 @@ export function Hud({
     () => sound.muted,
     () => false
   );
+  const rec = useSyncExternalStore(canvasRecorder.subscribe, canvasRecorder.getSnapshot, canvasRecorder.getSnapshot);
   const [panelOpen, setPanelOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 980 : true));
   const isTouch = typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || window.innerWidth <= 768);
 
@@ -256,6 +258,20 @@ export function Hud({
       {/* 底部居中微弱操作提示（不遮挡主体） */}
       <div className="bottom-hint">
         {isTouch ? "单指拨动蛛丝 · 空白处旋转 · 双指缩放" : "左键拖拽蛛丝拨动或拉断 · 空白处旋转 / 滚轮缩放 · 双击复位视角 · 按 F 投放猎物"}
+      </div>
+
+      {/* 右下角纯净 60fps 录屏悬浮胶囊 */}
+      <div className="record-dock">
+        {rec.notice ? <div className="record-toast">{rec.notice}</div> : null}
+        <button
+          type="button"
+          className={`record-fab ${rec.recording ? "recording" : ""}`}
+          onClick={() => canvasRecorder.toggle()}
+          title="录制纯净 60fps 3D 高清画面与音效（不含界面按钮）"
+        >
+          <span className="rec-dot" />
+          {rec.recording ? `${formatDuration(rec.elapsedSec)} 停止` : "录屏"}
+        </button>
       </div>
     </div>
   );

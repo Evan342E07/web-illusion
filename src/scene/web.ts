@@ -181,11 +181,19 @@ export class Web {
         if (next === undefined) return;
         this.spiral.push(this.segments.length);
         link(node, next, Kind.Spiral, 1 + random() * 0.01);
-        if (random() < look.broken) {
-          this.segments[this.segments.length - 1].alive = false;
-        }
       })
     );
+
+    // 固定随机抽取 10 条螺旋丝作为初始破损，保持开局整洁且能快速修满
+    const spiralOrder = this.spiral.slice();
+    const targetBroken = Math.min(10, spiralOrder.length);
+    for (let k = 0; k < targetBroken; k++) {
+      const j = k + Math.floor(random() * (spiralOrder.length - k));
+      const tmp = spiralOrder[k];
+      spiralOrder[k] = spiralOrder[j];
+      spiralOrder[j] = tmp;
+      this.segments[spiralOrder[k]].alive = false;
+    }
 
     this.position = new Float32Array(points);
     this.previous = new Float32Array(points);

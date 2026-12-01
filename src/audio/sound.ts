@@ -11,9 +11,10 @@ class SoundEngine {
   private shaperCurve: Float32Array<ArrayBuffer> | null = null;
   private listeners = new Set<() => void>();
 
-  // 持续氛围音轨节点
+  // 持续氛围音轨与录屏分流节点
   private windGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
   private ambienceVersion: Version = "amazon";
   private eventTimer = 2.0;
 
@@ -130,6 +131,18 @@ class SoundEngine {
     if (ctx.state === "suspended" && !this.muted) {
       void ctx.resume().catch(() => {});
     }
+  }
+
+  // 获取用于画布同步录屏的纯原声 MediaStream（复用同一分流总线避免重复创建或中断）
+  getRecordStream(): MediaStream | null {
+    const ctx = this.ensureContext();
+    this.wake();
+    if (!ctx || !this.master || typeof ctx.createMediaStreamDestination !== "function") return null;
+    if (!this.recordDest) {
+      this.recordDest = ctx.createMediaStreamDestination();
+      this.master.connect(this.recordDest);
+    }
+    return this.recordDest.stream;
   }
 
   toggle() {
