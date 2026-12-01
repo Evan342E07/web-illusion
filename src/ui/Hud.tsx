@@ -12,7 +12,7 @@ const ACTIVITY_LABELS: Record<SpiderActivity, { text: string; color: string }> =
   returning: { text: "拖往旧茧旁悬挂", color: "#9dff8a" },
   eating: { text: "正在享用旧丝茧", color: "#ffae6b" },
   relocating: { text: "牵引安全丝回网", color: "#93e5ff" },
-  repairing: { text: "巡检吐丝修补破网", color: "#5ef2ff" }
+  repairing: { text: "吐丝修补破网中", color: "#5ef2ff" }
 };
 
 export function Hud({
@@ -33,7 +33,6 @@ export function Hud({
     () => false
   );
   const [panelOpen, setPanelOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 980 : true));
-  const [infoOpen, setInfoOpen] = useState(false);
   const isTouch = typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || window.innerWidth <= 768);
 
   const badge = ACTIVITY_LABELS[snap.activity];
@@ -43,7 +42,7 @@ export function Hud({
       {/* 顶部左上角一体化状态胶囊 */}
       <aside className={`eco-card ${snap.slowmoActive ? "eco-card-slowmo" : ""}`}>
         <div className="eco-title-row">
-          <span className="brand-name">织网幻境</span>
+          <span className="brand-name">蛛网幻境</span>
           <span className="eco-mode-tag">{snap.manualMode ? "手动" : "自动生态"}</span>
         </div>
 
@@ -75,8 +74,8 @@ export function Hud({
 
       {/* 右上角极简控制入口 */}
       <div className="top-right-bar">
-        <button type="button" className="pill-btn" onClick={() => setInfoOpen((v) => !v)}>
-          {infoOpen ? "收起说明" : "说明"}
+        <button type="button" className="pill-btn" onClick={() => onChange({ respinKey: settings.respinKey + 1 })}>
+          重新织网
         </button>
         <button type="button" className="pill-btn" onClick={() => sound.toggle()}>
           {muted ? "静音" : "音效"}
@@ -85,24 +84,6 @@ export function Hud({
           {panelOpen ? "收起" : "控制面板"}
         </button>
       </div>
-
-      {/* 轻量技术说明浮窗 */}
-      {infoOpen ? (
-        <div className="info-popover">
-          <h3>微距生态与光学技术</h3>
-          <ul>
-            <li>
-              <strong>邻位换挂 · 吃旧挂新</strong>：猎物裹成丝茧后先挂在旧茧旁，蜘蛛随即吃掉旧茧，再恢复警戒捕猎或主动巡检织网。
-            </li>
-            <li>
-              <strong>断丝物理响应</strong>：拉断丝线时，悬吊的丝茧会脱离重力下坠；蜘蛛绝不脱离蛛网，会自主寻路移往完好网位并立刻织补破口。
-            </li>
-            <li>
-              <strong>移动光束彩虹蛛丝</strong>：蛛网本身为清透银白丝，仅在斜射光束随镜头扫过的局部区域映照出物理衍射七彩丝光。
-            </li>
-          </ul>
-        </div>
-      ) : null}
 
       {/* 手机端抽屉开启时的轻触关闭遮罩 */}
       {panelOpen && isTouch ? <div className="panel-backdrop" onClick={() => setPanelOpen(false)} aria-hidden="true" /> : null}

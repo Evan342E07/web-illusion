@@ -69,11 +69,17 @@ function RigAndInteraction({
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const dom = useThree((s) => s.gl.domElement) as HTMLCanvasElement;
   const controls = useMemo(() => {
+    dom.style.touchAction = "none";
     const orbit = new OrbitControls(camera, dom);
     orbit.enableDamping = true;
     orbit.dampingFactor = 0.06;
     orbit.rotateSpeed = 0.55;
-    orbit.panSpeed = 0.65;
+    orbit.enableZoom = true;
+    orbit.enablePan = false;
+    orbit.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_ROTATE
+    };
     orbit.minDistance = 0.75;
     orbit.maxDistance = 8.5;
     orbit.target.set(0, 0, 0);
@@ -88,12 +94,14 @@ function RigAndInteraction({
     onWebExposure(look.exposure);
   }, [look.exposure, onWebExposure]);
 
-  // 指针拨丝交互（命中蛛丝时锁定相机转动；多指触控立即交还给 OrbitControls 双指缩放）
+  // 指针拨丝交互（命中蛛丝时锁定相机转动；多指触控立即交由原生双指缩放逻辑接管）
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
   const dragPlane = useMemo(() => new THREE.Plane(), []);
   const dragPoint = useMemo(() => new THREE.Vector3(), []);
   const camDir = useMemo(() => new THREE.Vector3(), []);
+  const pinchOffset = useMemo(() => new THREE.Vector3(), []);
   const activePointers = useRef(new Set<number>());
+  const pinchState = useRef({ active: false, dist: 0 });
   const pull = useRef({
     node: -1,
     start: new THREE.Vector3(),
@@ -109,19 +117,21 @@ function RigAndInteraction({
       return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     };
 
+    const getTouchDist = (t1: Touch, t2: Touch) => Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+
     const releaseGrab = () => {
       const pid = pull.current.pointerId;
       pull.current.pointerId = -1;
       web.grabbed = -1;
-      controls.enabled = true;
+      if (!pinchState.current.active) controls.enabled = true;
       dom.style.cursor = "default";
       if (pid >= 0 && dom.hasPointerCapture(pid)) dom.releasePointerCapture(pid);
     };
 
     const onDown = (e: PointerEvent) => {
       activePointers.current.add(e.pointerId);
-      // 手机端双指捏合缩放时立刻释放拨丝抓取，防止阻断双指操作
-      if (activePointers.current.size >= 2) {
+      // 手机端多指触控时立刻释放拨丝抓取并交出控制权，防止阻断双指缩放
+      if (activePointers.current.size >= 2 || pinchState.current.active) {
         if (pull.current.pointerId >= 0) releaseGrab();
         return;
       }
@@ -133,7 +143,10 @@ function RigAndInteraction({
       if (!hit) return;
 
       controls.enabled = false;
-      dom.setPointerCapture(e.pointerId);
+      // 触摸屏不强制捕获指针，防止拦截后续加入的第二指手势
+      if (e.pointerType !== "touch") {
+        dom.setPointerCapture(e.pointerId);
+      }
       const pt = r.at(hit.distance, new THREE.Vector3());
       camera.getWorldDirection(camDir);
       dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), pt);
@@ -154,7 +167,7 @@ function RigAndInteraction({
     };
 
     const onMove = (e: PointerEvent) => {
-      if (activePointers.current.size >= 2) return;
+      if (activePointers.current.size >= 2 || pinchState.current.active) return;
       const ndc = getNdc(e);
       raycaster.setFromCamera(ndc, camera);
       const r = raycaster.ray;
@@ -183,7 +196,7 @@ function RigAndInteraction({
       activePointers.current.delete(e.pointerId);
       if (pull.current.pointerId !== e.pointerId) return;
       pull.current.pointerId = -1;
-      controls.enabled = true;
+      if (!pinchState.current.active) controls.enabled = true;
       dom.style.cursor = "default";
       if (dom.hasPointerCapture(e.pointerId)) dom.releasePointerCapture(e.pointerId);
 
@@ -201,6 +214,52 @@ function RigAndInteraction({
       alarm.at = performance.now();
     };
 
+    // 原生双指捏合缩放：无论首指是否正按在蛛丝上，双指一落下即直接平滑缩放相机视距
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        pinchState.current.active = true;
+        pinchState.current.dist = getTouchDist(e.touches[0], e.touches[1]);
+        if (pull.current.pointerId >= 0) releaseGrab();
+        controls.enabled = false;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pinchState.current.active && e.touches.length >= 2) {
+        pinchState.current.active = true;
+        pinchState.current.dist = getTouchDist(e.touches[0], e.touches[1]);
+        if (pull.current.pointerId >= 0) releaseGrab();
+        controls.enabled = false;
+      }
+      if (pinchState.current.active && e.touches.length >= 2) {
+        e.preventDefault();
+        const curDist = getTouchDist(e.touches[0], e.touches[1]);
+        const prevDist = pinchState.current.dist;
+        if (prevDist > 6 && curDist > 6) {
+          const scale = prevDist / curDist;
+          pinchOffset.copy(camera.position).sub(controls.target);
+          const nextLen = THREE.MathUtils.clamp(pinchOffset.length() * scale, controls.minDistance, controls.maxDistance);
+          pinchOffset.setLength(nextLen);
+          camera.position.copy(controls.target).add(pinchOffset);
+          camera.updateProjectionMatrix();
+        }
+        pinchState.current.dist = curDist;
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2 && pinchState.current.active) {
+        pinchState.current.active = false;
+        pinchState.current.dist = 0;
+        if (pull.current.pointerId < 0) controls.enabled = true;
+      }
+      if (e.touches.length === 0) {
+        activePointers.current.clear();
+        if (pull.current.pointerId < 0) controls.enabled = true;
+      }
+    };
+
     const onDblClick = () => {
       camera.position.set(...defaultCamPos);
       controls.target.set(0, 0, 0);
@@ -209,17 +268,25 @@ function RigAndInteraction({
 
     dom.addEventListener("pointerdown", onDown);
     dom.addEventListener("pointermove", onMove);
-    dom.addEventListener("pointerup", onUp);
-    dom.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    dom.addEventListener("touchstart", onTouchStart, { passive: false, capture: true });
+    dom.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
+    dom.addEventListener("touchend", onTouchEnd, { passive: true, capture: true });
+    dom.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
     dom.addEventListener("dblclick", onDblClick);
     return () => {
       dom.removeEventListener("pointerdown", onDown);
       dom.removeEventListener("pointermove", onMove);
-      dom.removeEventListener("pointerup", onUp);
-      dom.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      dom.removeEventListener("touchstart", onTouchStart, true);
+      dom.removeEventListener("touchmove", onTouchMove, true);
+      dom.removeEventListener("touchend", onTouchEnd, true);
+      dom.removeEventListener("touchcancel", onTouchEnd, true);
       dom.removeEventListener("dblclick", onDblClick);
     };
-  }, [camera, controls, defaultCamPos, dom, dragPlane, dragPoint, camDir, look.pulseColor, raycaster, reach, web]);
+  }, [camera, controls, defaultCamPos, dom, dragPlane, dragPoint, camDir, look.pulseColor, pinchOffset, raycaster, reach, web]);
 
   const scratch = useMemo(() => new THREE.Vector3(), []);
   const wasSlowmo = useRef(false);
@@ -409,7 +476,6 @@ export function TensionScene({
     }
   }, []);
 
-  const isMobile = useMemo(() => typeof window !== "undefined" && (window.innerWidth <= 768 || window.matchMedia("(pointer: coarse)").matches), []);
   const defaultCamPos = useMemo<[number, number, number]>(
     () => (typeof window !== "undefined" && window.innerHeight > window.innerWidth ? [0.08, 0.04, 3.68] : [0.16, 0.06, 3.05]),
     []
@@ -419,7 +485,7 @@ export function TensionScene({
   return (
     <div className="stage-wrap">
       <Canvas
-        dpr={isMobile ? [1, 1.75] : [1, 2]}
+        dpr={[1, 2]}
         camera={{ position: defaultCamPos, fov: 36, near: 0.05, far: 120 }}
         gl={(props) =>
           (making.current ??= (async () => {

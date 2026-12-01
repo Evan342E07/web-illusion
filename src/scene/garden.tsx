@@ -345,36 +345,12 @@ function buildProps() {
   const disposeList: { dispose: () => void }[] = [];
   const auditItems: { scene: string; box: AuditBox }[] = [];
 
-  // A. 亚马逊雨林：深景气生绿藤 + 深景热带阔叶 + 枝干表面附生热带兰花
+  // A. 亚马逊雨林：深景热带阔叶 + 枝干表面附生热带兰花
   const amazonGroup = new THREE.Group();
-  const vineMat = new THREE.MeshStandardMaterial({ color: "#365f27", roughness: 0.78 });
   const frondMat = new THREE.MeshStandardMaterial({ color: "#2b6c2a", roughness: 0.56, side: THREE.DoubleSide });
   const orchidMat = new THREE.MeshStandardMaterial({ color: "#ff6e48", roughness: 0.45, side: THREE.DoubleSide });
   const orchidCoreMat = new THREE.MeshStandardMaterial({ color: "#ffe04a", roughness: 0.38 });
-  disposeList.push(vineMat, frondMat, orchidMat, orchidCoreMat);
-
-  const vineSpecs: [number, number, number, number][] = [
-    [-1.55, 3.2, -2.95, 5.4],
-    [1.88, 3.4, -2.75, 5.2],
-    [2.65, 3.1, -3.1, 4.9],
-    [3.32, 3.4, -2.85, 5.3]
-  ];
-  for (let i = 0; i < vineSpecs.length; i++) {
-    const [vx, vy, vz, len] = vineSpecs[i];
-    const curve = new THREE.CatmullRomCurve3([
-      v([vx, vy, vz]),
-      v([vx + (i % 2 ? 0.1 : -0.12), vy - len * 0.32, vz + 0.06]),
-      v([vx - (i % 2 ? 0.08 : -0.1), vy - len * 0.66, vz - 0.05]),
-      v([vx + 0.04, vy - len, vz + 0.04])
-    ]);
-    const vineGeo = new THREE.TubeGeometry(curve, 24, 0.014, 6, false);
-    disposeList.push(vineGeo);
-    amazonGroup.add(new THREE.Mesh(vineGeo, vineMat));
-    auditItems.push({
-      scene: "amazon",
-      box: { id: `vine-${i}`, min: [vx - 0.16, vy - len, vz - 0.1], max: [vx + 0.16, vy, vz + 0.1] }
-    });
-  }
+  disposeList.push(frondMat, orchidMat, orchidCoreMat);
 
   const frondGeo = new THREE.PlaneGeometry(0.95, 2.0, 8, 12);
   const fp = frondGeo.getAttribute("position");

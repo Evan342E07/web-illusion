@@ -500,6 +500,87 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     const unreachablePrey = !reachablePrey ? eco.prey.find((pr) => pr.phase === "trapped" && web.isNodeOnWeb(pr.node)) : undefined;
     const lockedPrey = eco.prey.find((pr) => pr.id === s.preyId && pr.phase !== "stored" && pr.phase !== "consumed" && pr.phase !== "falling" && pr.phase !== "escaped");
 
+    // 统一连续选丝函数：优先选择当前路径可达的最近断丝；若蛛网被撕断为跨区孤岛，通过安全牵引丝直达对侧主网边缘开修
+    const startNextRepair = (fromNode: number) => {
+      const broken = web.getBrokenSegments();
+      if (broken.length === 0) return false;
+      const { visited } = web.getMainConnectedSet();
+
+      let chosenSeg = -1;
+      let chosenStart = -1;
+      let bestScore = Infinity;
+
+      for (const segIdx of broken) {
+        const seg = web.segments[segIdx];
+        const anchors: [number, number][] = [
+          [seg.a, seg.b],
+          [seg.b, seg.a]
+        ];
+        for (const [startNode, endNode] of anchors) {
+          if (!web.isNodeOnWeb(startNode, visited) || web.path(fromNode, startNode).length < 1) continue;
+          const ax = web.position[startNode * 3];
+          const ay = web.position[startNode * 3 + 1];
+          const dA = Math.hypot(ax - s.at.x, ay - s.at.y) - (startNode === fromNode ? 0.25 : 0);
+          let preyBias = 0;
+          if (unreachablePrey) {
+            web.getRepairEndpointPos(endNode, s.weaveTo, visited);
+            preyBias = Math.hypot(s.weaveTo.x - unreachablePrey.position.x, s.weaveTo.y - unreachablePrey.position.y) * 0.85;
+          }
+          const score = dA + preyBias;
+          if (score < bestScore) {
+            bestScore = score;
+            chosenSeg = segIdx;
+            chosenStart = startNode;
+          }
+        }
+      }
+
+      if (chosenSeg >= 0) {
+        const seg = web.segments[chosenSeg];
+        if (chosenStart === seg.b) {
+          const tmp = seg.a;
+          seg.a = seg.b;
+          seg.b = tmp;
+        }
+        const route = web.path(fromNode, seg.a);
+        s.aiMode = "repairing";
+        s.repairSeg = chosenSeg;
+        s.repairStage = route.length > 1 ? "to_start" : "weaving";
+        s.weaveProgress = 0;
+        s.home = false;
+        s.route = route.length > 1 ? route : [seg.a];
+        s.leg = 0;
+        s.u = 0;
+        return true;
+      }
+
+      // 第二轮兜底：若存在主网被固定点隔开的孤岛断丝，拉安全牵引丝直接滑向最近可修端点
+      let jumpAnchor = -1;
+      let jumpDist = Infinity;
+      for (const segIdx of broken) {
+        const seg = web.segments[segIdx];
+        for (const anchor of [seg.a, seg.b]) {
+          if (!web.isNodeOnWeb(anchor, visited)) continue;
+          const d = Math.hypot(web.position[anchor * 3] - s.at.x, web.position[anchor * 3 + 1] - s.at.y);
+          if (d < jumpDist) {
+            jumpDist = d;
+            jumpAnchor = anchor;
+          }
+        }
+      }
+      if (jumpAnchor >= 0) {
+        s.aiMode = "relocating";
+        s.relocateNode = jumpAnchor;
+        s.route = [jumpAnchor];
+        s.leg = 0;
+        s.u = 0;
+        s.repairSeg = -1;
+        s.home = false;
+        return true;
+      }
+      return false;
+    };
+
     // 断丝与越界归网安全护栏：改用平滑牵引丝模式 relocating，绝不做任何单帧瞬移
     if (s.started && !isRepairingNow && (!web.isNodeOnWeb(curNode) || outOfBounds)) {
       if (s.aiMode === "returning" && lockedPrey) {
@@ -719,19 +800,26 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         parts.silkBeam.visible = true;
         parts.beamMat.color.set(look.silk);
         if (leftDist <= 0.025) {
-          s.route = [s.relocateNode];
+          const arrivedNode = s.relocateNode;
+          s.route = [arrivedNode];
           s.leg = 0;
           s.u = 0;
           s.relocateNode = -1;
-          s.aiMode = "idle";
-          s.idleSince = s.time - 0.85;
+          if (!reachablePrey && eco.autoRepair && web.countBroken() > 0 && startNextRepair(arrivedNode)) {
+            notifyEco(true);
+          } else {
+            s.aiMode = "idle";
+            s.idleSince = s.time - 0.85;
+          }
         }
       }
     } else if (s.aiMode === "repairing") {
       const seg = s.repairSeg >= 0 ? web.segments[s.repairSeg] : null;
       if (!seg || seg.alive) {
-        s.aiMode = "idle";
         s.repairSeg = -1;
+        if (!(!reachablePrey && eco.autoRepair && startNextRepair(currentAnchorNode()))) {
+          s.aiMode = "idle";
+        }
       } else if (s.repairStage === "weaving") {
         const mainSet = web.getMainConnectedSet().visited;
         web.getRepairEndpointPos(seg.a, s.weaveFrom, mainSet);
@@ -739,7 +827,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const onMainA = web.isNodeOnWeb(seg.a, mainSet);
         const onMainB = web.isNodeOnWeb(seg.b, mainSet);
         const rawSpan = s.weaveFrom.distanceTo(s.weaveTo);
-        if ((!onMainA && !onMainB) || rawSpan > Math.max(seg.rest * 3.0, 0.65)) {
+        if ((!onMainA && !onMainB) || rawSpan > Math.max(seg.rest * 9.0, 2.2)) {
           const safe = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
           s.aiMode = "idle";
           s.repairSeg = -1;
@@ -750,7 +838,8 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
             s.u = 0;
           }
         } else {
-          // 连续限速爬向另一端 s.weaveTo（不再在第一帧硬赋值位置），避免瞬移闪烁
+          // 连续限速爬向另一端 s.weaveTo，并累计织补耗时兜底，绝不因风摆距差原地卡死
+          s.weaveProgress += delta;
           const leftDist = moveToward(s.weaveTo, topSpeed * 1.25);
           d.subVectors(s.weaveTo, s.at).setZ(0);
           if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 11);
@@ -760,7 +849,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           parts.silkBeam.visible = true;
           parts.beamMat.color.set(look.pulseColor);
 
-          if (leftDist <= 0.022) {
+          if (leftDist <= 0.026 || s.weaveProgress >= 3.2) {
             web.repairSegment(s.repairSeg);
             eco.repaired += 1;
             triggerPulse(s.weaveTo.x, s.weaveTo.y, s.weaveTo.z, look.pulseColor, 0.75, 1.8);
@@ -770,8 +859,19 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
             s.leg = 0;
             s.u = 0;
             s.repairSeg = -1;
-            s.aiMode = "idle";
-            s.idleSince = s.time - 0.65;
+            // 不切回 idle 发呆，立刻无缝连修下一根破丝；全部修完才回网心
+            if (!(!reachablePrey && eco.autoRepair && startNextRepair(settleNode))) {
+              s.aiMode = "idle";
+              s.idleSince = s.time;
+              const homeTarget = web.isNodeOnWeb(web.hub) ? web.hub : web.findNearestWebNode(0, 0.1, 0);
+              const homeRoute = homeTarget >= 0 ? web.path(settleNode, homeTarget) : [];
+              if (homeRoute.length > 1) {
+                s.route = homeRoute;
+                s.leg = 0;
+                s.u = 0;
+                s.home = true;
+              }
+            }
             notifyEco(true);
           }
         }
@@ -794,63 +894,10 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       }
 
       const movingIdle = s.route.length > 1 && s.leg < s.route.length - 1;
-      if (!movingIdle && s.wait <= 0 && eco.autoRepair) {
-        if (s.time - s.idleSince > 0.9) {
-          const broken = web.getBrokenSegments();
-          if (broken.length > 0) {
-            const { visited } = web.getMainConnectedSet();
-            const fromNode = currentAnchorNode();
-            let chosenSeg = -1;
-            let chosenStart = -1;
-            let bestScore = Infinity;
-            for (const segIdx of broken) {
-              const seg = web.segments[segIdx];
-              const ax = web.position[seg.a * 3];
-              const ay = web.position[seg.a * 3 + 1];
-              const dA = Math.hypot(ax - s.at.x, ay - s.at.y);
-
-              // 若存在断网阻隔的被困猎物，优先修补距离该猎物更近、能尽快打通路径的断丝
-              let preyBias = 0;
-              if (unreachablePrey) {
-                web.getRepairEndpointPos(seg.b, s.weaveTo, visited);
-                preyBias = Math.hypot(s.weaveTo.x - unreachablePrey.position.x, s.weaveTo.y - unreachablePrey.position.y) * 0.85;
-              }
-              const score = dA + preyBias;
-              if (score < bestScore) {
-                if (web.isNodeOnWeb(seg.a, visited) && web.path(fromNode, seg.a).length >= 1) {
-                  bestScore = score;
-                  chosenSeg = segIdx;
-                  chosenStart = seg.a;
-                } else if (web.isNodeOnWeb(seg.b, visited) && web.path(fromNode, seg.b).length >= 1) {
-                  bestScore = score;
-                  chosenSeg = segIdx;
-                  chosenStart = seg.b;
-                }
-              }
-            }
-            if (chosenSeg >= 0) {
-              const seg = web.segments[chosenSeg];
-              if (chosenStart === seg.b) {
-                const tmp = seg.a;
-                seg.a = seg.b;
-                seg.b = tmp;
-              }
-              const route = web.path(fromNode, seg.a);
-              s.aiMode = "repairing";
-              s.repairSeg = chosenSeg;
-              s.repairStage = route.length > 1 ? "to_start" : "weaving";
-              s.weaveProgress = 0;
-              s.home = false;
-              if (route.length > 1) {
-                s.route = route;
-                s.leg = 0;
-                s.u = 0;
-              } else {
-                s.route = [seg.a];
-                s.leg = 0;
-                s.u = 0;
-              }
-            }
+      if (!movingIdle && eco.autoRepair && (s.wait <= 0 || web.countBroken() > 0)) {
+        if (s.time - s.idleSince > 0.25) {
+          if (startNextRepair(currentAnchorNode())) {
+            s.wait = 0;
           }
         }
       }
@@ -870,17 +917,10 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       } else if (s.aiMode === "repairing") {
         wanted = topSpeed * 1.35;
       } else {
-        if (s.frozen > 0) s.frozen -= delta;
-        else {
-          s.dash -= delta;
-          if (s.dash <= 0 && !s.home) {
-            s.frozen = 0.08 + Math.random() * 0.2;
-            s.dash = 0.25 + Math.random() * 0.45;
-          }
-          wanted = s.home ? topSpeed * 0.35 : topSpeed;
-          const left = s.route.length - 1 - s.leg - s.u;
-          if (left < 3) wanted *= 0.35 + left * 0.2;
-        }
+        // 巡检与归位全程平滑移动，去掉周期性顿挫停步感
+        wanted = s.home ? topSpeed * 0.55 : topSpeed;
+        const left = s.route.length - 1 - s.leg - s.u;
+        if (left < 3) wanted *= 0.45 + left * 0.18;
       }
     }
 
@@ -937,7 +977,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           s.repairStage = "weaving";
           s.weaveProgress = 0;
         } else {
-          s.wait = s.home ? 0 : 1.6 + Math.random() * 1.8;
+          s.wait = s.home || (eco.autoRepair && web.countBroken() > 0) ? 0 : 0.45;
           s.idleSince = s.time;
         }
       } else {
@@ -970,16 +1010,18 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         turn(-Math.PI / 2, 2.2);
         s.tug -= delta;
         if (s.tug <= 0) {
-          s.tug = 2.5 + Math.random() * 5;
-          const leg = s.legs.find((l) => l.k === (Math.random() < 0.6 ? 0 : 1) && l.side === (Math.random() < 0.5 ? -1 : 1));
-          if (leg && leg.swing < 0 && leg.node >= 0) {
-            leg.from.copy(leg.foot);
-            leg.toNode = leg.node;
-            leg.swing = 0;
-            leg.swingFor = 0.18;
-            leg.low = true;
-            web.previous[leg.node * 3 + 2] -= 0.004;
-            web.previous[leg.node * 3 + 1] += 0.002;
+          s.tug = 6 + Math.random() * 6;
+          if (!eco.autoRepair || web.countBroken() === 0) {
+            const leg = s.legs.find((l) => l.k === (Math.random() < 0.6 ? 0 : 1) && l.side === (Math.random() < 0.5 ? -1 : 1));
+            if (leg && leg.swing < 0 && leg.node >= 0) {
+              leg.from.copy(leg.foot);
+              leg.toNode = leg.node;
+              leg.swing = 0;
+              leg.swingFor = 0.18;
+              leg.low = true;
+              web.previous[leg.node * 3 + 2] -= 0.004;
+              web.previous[leg.node * 3 + 1] += 0.002;
+            }
           }
         }
       }

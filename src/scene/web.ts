@@ -480,26 +480,25 @@ export class Web {
       const inA = visited[seg.a] === 1;
       const inB = visited[seg.b] === 1;
       if (inA && inB) {
-        // 情形 A：闭合小破口（两端均在主网上且间距合理）
+        // 情形 A：闭合小破口或放宽后的张力回缩破口（两端均在主网上）
         const d = Math.hypot(
           p[seg.b * 3] - p[seg.a * 3],
           p[seg.b * 3 + 1] - p[seg.a * 3 + 1],
           p[seg.b * 3 + 2] - p[seg.a * 3 + 2]
         );
-        if (d <= Math.max(seg.rest * 2.8, 0.55)) {
+        if (d <= Math.max(seg.rest * 8.0, 1.8)) {
           broken.push(i);
         }
       } else if (inA !== inB) {
-        // 情形 B：大破洞边缘向内逐格重建（一端在主网，另一端是无任何连丝的待恢复孤立节点）
+        // 情形 B：大破洞边缘向内逐格重建（一端在主网，另一端为孤立节点或孤立残片节点）
         const live = inA ? seg.a : seg.b;
         const iso = inA ? seg.b : seg.a;
-        if (this.hasAliveSegment(iso)) continue;
         const d = Math.hypot(
           r[iso * 3] - p[live * 3],
           r[iso * 3 + 1] - p[live * 3 + 1],
           r[iso * 3 + 2] - p[live * 3 + 2]
         );
-        if (d <= Math.max(seg.rest * 2.6, 0.52)) {
+        if (d <= Math.max(seg.rest * 8.0, 1.8)) {
           broken.push(i);
         }
       }
@@ -518,11 +517,10 @@ export class Web {
   repairSegment(segIndex: number) {
     const seg = this.segments[segIndex];
     if (!seg || seg.alive) return false;
-    const isoA = !this.hasAliveSegment(seg.a);
-    const isoB = !this.hasAliveSegment(seg.b);
+    const { visited } = this.getMainConnectedSet();
 
-    // 若待接入的端点此前已彻底脱网孤立，先将其位置与速度复位至基准网面 restPosition
-    if (isoA && !this.pinned[seg.a]) {
+    // 凡尚未接入主网连通域的非固定端点（含孤立点与游离小残片）统一先复位至基准网面 restPosition
+    if (visited[seg.a] === 0 && !this.pinned[seg.a]) {
       const o = seg.a * 3;
       this.position[o] = this.restPosition[o];
       this.position[o + 1] = this.restPosition[o + 1];
@@ -531,7 +529,7 @@ export class Web {
       this.previous[o + 1] = this.restPosition[o + 1];
       this.previous[o + 2] = this.restPosition[o + 2];
     }
-    if (isoB && !this.pinned[seg.b]) {
+    if (visited[seg.b] === 0 && !this.pinned[seg.b]) {
       const o = seg.b * 3;
       this.position[o] = this.restPosition[o];
       this.position[o + 1] = this.restPosition[o + 1];

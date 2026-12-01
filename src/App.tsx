@@ -2,12 +2,6 @@ import { useState } from "react";
 import { TensionScene, type SceneSettings } from "./scene/TensionScene";
 import { Hud } from "./ui/Hud";
 
-function defaultQuality() {
-  if (typeof window === "undefined") return "high" as const;
-  const mobileLike = window.innerWidth <= 768 || window.matchMedia("(pointer: coarse)").matches;
-  return mobileLike ? ("medium" as const) : ("high" as const);
-}
-
 const INITIAL_SETTINGS: SceneSettings = {
   version: "amazon",
   species: "auto",
@@ -17,7 +11,7 @@ const INITIAL_SETTINGS: SceneSettings = {
   autoRepair: true,
   dewScale: 2.0,
   wind: 2.0,
-  quality: defaultQuality(),
+  quality: "high",
   respinKey: 1
 };
 

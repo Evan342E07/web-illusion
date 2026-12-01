@@ -175,6 +175,7 @@ body,
   position: absolute;
   top: 16px;
   right: 16px;
+  z-index: 26;
   display: flex;
   gap: 8px;
   pointer-events: auto;
@@ -197,41 +198,6 @@ body,
 
 .pill-btn:hover {
   background: rgba(255, 255, 255, 0.16);
-}
-
-/* 技术说明浮窗 */
-.info-popover {
-  position: absolute;
-  top: 56px;
-  right: 16px;
-  width: min(340px, calc(100vw - 32px));
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: rgba(12, 15, 24, 0.86);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
-  pointer-events: auto;
-  z-index: 20;
-}
-
-.info-popover h3 {
-  font-size: 13px;
-  margin-bottom: 8px;
-}
-
-.info-popover ul {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--dim);
-}
-
-.info-popover strong {
-  color: var(--ink);
 }
 
 /* 右侧控制面板 */
@@ -493,32 +459,33 @@ body,
   .eco-card {
     top: max(10px, env(safe-area-inset-top));
     left: 10px;
-    width: 196px;
-    padding: 9px 11px;
-    gap: 6px;
+    width: 162px;
+    padding: 8px 9px;
+    gap: 5px;
   }
   .brand-name {
-    font-size: 14px;
+    font-size: 13px;
+  }
+  .eco-mode-tag {
+    font-size: 10px;
+  }
+  .eco-stats {
+    font-size: 10.5px;
   }
   .top-right-bar {
     top: max(10px, env(safe-area-inset-top));
     right: 10px;
-    gap: 6px;
+    gap: 5px;
   }
   .pill-btn {
-    padding: 7px 10px;
-    font-size: 11.5px;
-    min-height: 34px;
+    padding: 6px 8px;
+    font-size: 11px;
+    min-height: 32px;
+    white-space: nowrap;
   }
   .btn-spawn,
   .btn-ghost {
     min-height: 34px;
-  }
-  .info-popover {
-    top: calc(max(10px, env(safe-area-inset-top)) + 44px);
-    right: 10px;
-    left: 10px;
-    width: auto;
   }
   .control-panel {
     position: fixed;
