@@ -39,6 +39,7 @@ export class Web {
   count = 0;
   position: Float32Array;
   previous: Float32Array;
+  restPosition: Float32Array;
   inverseMass: Float32Array;
   load: Float32Array;
   pinned: Uint8Array;
@@ -188,6 +189,7 @@ export class Web {
 
     this.position = new Float32Array(points);
     this.previous = new Float32Array(points);
+    this.restPosition = new Float32Array(points);
     this.inverseMass = new Float32Array(this.count).fill(1);
     this.load = new Float32Array(this.count);
     this.pinned = new Uint8Array(pins);
@@ -214,6 +216,7 @@ export class Web {
     }
     if (this.unsettled > 0) return false;
     this.previous.set(this.position);
+    this.restPosition.set(this.position);
     this.shaken.fill(0);
     this.calm.fill(0);
     this.time = 0;
@@ -452,23 +455,53 @@ export class Web {
     return -1;
   }
 
+  // 获取用于织网修补的端点真实位置（若已为待重建孤立节点则取基准网面位置 restPosition）
+  getRepairEndpointPos(nodeIdx: number, out: { set: (x: number, y: number, z: number) => void }, mainSet?: Uint8Array) {
+    if (nodeIdx < 0 || nodeIdx >= this.count) {
+      out.set(0, 0, 0);
+      return out;
+    }
+    const useLive = this.isNodeOnWeb(nodeIdx, mainSet);
+    const src = useLive ? this.position : this.restPosition;
+    const o = nodeIdx * 3;
+    out.set(src[o], src[o + 1], src[o + 2]);
+    return out;
+  }
+
   getBrokenSegments() {
     const { visited } = this.getMainConnectedSet();
     const p = this.position;
+    const r = this.restPosition;
     const broken: number[] = [];
     for (let i = 0; i < this.segments.length; i++) {
       const seg = this.segments[i];
       if (seg.alive) continue;
       if (this.pinned[seg.a] || this.pinned[seg.b]) continue;
-      // 严禁修复一端已脱落漂飞的孤立断丝：必须两端均仍在主网且间距合理
-      if (!visited[seg.a] || !visited[seg.b]) continue;
-      const d = Math.hypot(
-        p[seg.b * 3] - p[seg.a * 3],
-        p[seg.b * 3 + 1] - p[seg.a * 3 + 1],
-        p[seg.b * 3 + 2] - p[seg.a * 3 + 2]
-      );
-      if (d <= Math.max(seg.rest * 2.8, 0.55)) {
-        broken.push(i);
+      const inA = visited[seg.a] === 1;
+      const inB = visited[seg.b] === 1;
+      if (inA && inB) {
+        // 情形 A：闭合小破口（两端均在主网上且间距合理）
+        const d = Math.hypot(
+          p[seg.b * 3] - p[seg.a * 3],
+          p[seg.b * 3 + 1] - p[seg.a * 3 + 1],
+          p[seg.b * 3 + 2] - p[seg.a * 3 + 2]
+        );
+        if (d <= Math.max(seg.rest * 2.8, 0.55)) {
+          broken.push(i);
+        }
+      } else if (inA !== inB) {
+        // 情形 B：大破洞边缘向内逐格重建（一端在主网，另一端是无任何连丝的待恢复孤立节点）
+        const live = inA ? seg.a : seg.b;
+        const iso = inA ? seg.b : seg.a;
+        if (this.hasAliveSegment(iso)) continue;
+        const d = Math.hypot(
+          r[iso * 3] - p[live * 3],
+          r[iso * 3 + 1] - p[live * 3 + 1],
+          r[iso * 3 + 2] - p[live * 3 + 2]
+        );
+        if (d <= Math.max(seg.rest * 2.6, 0.52)) {
+          broken.push(i);
+        }
       }
     }
     return broken;
@@ -485,14 +518,37 @@ export class Web {
   repairSegment(segIndex: number) {
     const seg = this.segments[segIndex];
     if (!seg || seg.alive) return false;
+    const isoA = !this.hasAliveSegment(seg.a);
+    const isoB = !this.hasAliveSegment(seg.b);
+
+    // 若待接入的端点此前已彻底脱网孤立，先将其位置与速度复位至基准网面 restPosition
+    if (isoA && !this.pinned[seg.a]) {
+      const o = seg.a * 3;
+      this.position[o] = this.restPosition[o];
+      this.position[o + 1] = this.restPosition[o + 1];
+      this.position[o + 2] = this.restPosition[o + 2];
+      this.previous[o] = this.restPosition[o];
+      this.previous[o + 1] = this.restPosition[o + 1];
+      this.previous[o + 2] = this.restPosition[o + 2];
+    }
+    if (isoB && !this.pinned[seg.b]) {
+      const o = seg.b * 3;
+      this.position[o] = this.restPosition[o];
+      this.position[o + 1] = this.restPosition[o + 1];
+      this.position[o + 2] = this.restPosition[o + 2];
+      this.previous[o] = this.restPosition[o];
+      this.previous[o + 1] = this.restPosition[o + 1];
+      this.previous[o + 2] = this.restPosition[o + 2];
+    }
+
     seg.alive = true;
     seg.fresh = 1;
     for (const n of [seg.a, seg.b]) {
       if (this.pinned[n] || n === this.grabbed) continue;
       const o = n * 3;
-      this.previous[o] = this.position[o] - (this.position[o] - this.previous[o]) * 0.25;
-      this.previous[o + 1] = this.position[o + 1] - (this.position[o + 1] - this.previous[o + 1]) * 0.25;
-      this.previous[o + 2] = this.position[o + 2] - (this.position[o + 2] - this.previous[o + 2]) * 0.25;
+      this.previous[o] = this.position[o] - (this.position[o] - this.previous[o]) * 0.15;
+      this.previous[o + 1] = this.position[o + 1] - (this.position[o + 1] - this.previous[o + 1]) * 0.15;
+      this.previous[o + 2] = this.position[o + 2] - (this.position[o + 2] - this.previous[o + 2]) * 0.15;
     }
     return true;
   }

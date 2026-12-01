@@ -5,7 +5,7 @@ import { uniform } from "three/tsl";
 
 export type PreyKind = "firefly" | "moth" | "beetle";
 export type PreyPhase = "approaching" | "trapped" | "wrapping" | "carrying" | "stored" | "falling" | "escaped" | "consumed";
-export type SpiderActivity = "idle" | "alert" | "chasing" | "wrapping" | "returning" | "eating" | "repairing";
+export type SpiderActivity = "idle" | "alert" | "chasing" | "wrapping" | "returning" | "eating" | "relocating" | "repairing";
 
 export type PreyItem = {
   id: number;

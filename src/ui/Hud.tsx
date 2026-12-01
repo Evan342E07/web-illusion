@@ -11,6 +11,7 @@ const ACTIVITY_LABELS: Record<SpiderActivity, { text: string; color: string }> =
   wrapping: { text: "缓慢吐丝裹茧中", color: "#ffd86b" },
   returning: { text: "拖往旧茧旁悬挂", color: "#9dff8a" },
   eating: { text: "正在享用旧丝茧", color: "#ffae6b" },
+  relocating: { text: "牵引安全丝回网", color: "#93e5ff" },
   repairing: { text: "巡检吐丝修补破网", color: "#5ef2ff" }
 };
 
