@@ -1,0 +1,547 @@
+import type { Look } from "./versions";
+
+// 圆网蛛网拓扑生成与 PBD（基于位置的动力学）张力、断裂、冲量、储粮节点查找与修补解算
+
+export const enum Kind {
+  Frame,
+  Spoke,
+  Spiral,
+  Hub
+}
+
+export function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const ANCHORS: [number, number, number][] = [
+  [104, 1.42, 0.02],
+  [36, 1.5, -0.04],
+  [-38, 1.38, 0.05],
+  [-104, 1.3, -0.02],
+  [-166, 1.46, 0.03],
+  [158, 1.4, -0.05]
+];
+
+export const anchorPoint = (i: number): [number, number, number] => {
+  const [deg, r, z] = ANCHORS[i];
+  const a = (deg * Math.PI) / 180;
+  return [Math.cos(a) * r, Math.sin(a) * r, z];
+};
+
+export class Web {
+  count = 0;
+  position: Float32Array;
+  previous: Float32Array;
+  inverseMass: Float32Array;
+  load: Float32Array;
+  pinned: Uint8Array;
+  segments: {
+    a: number;
+    b: number;
+    rest: number;
+    kind: Kind;
+    alive: boolean;
+    fresh: number;
+  }[] = [];
+  around: number[][] = [];
+  hub = 0;
+  radius = 1;
+  spiral: number[] = [];
+  grabbed = -1;
+  target = new Float32Array(3);
+  wind = 0;
+  time = 0;
+  snapped: { x: number; y: number; z: number; kind: Kind }[] = [];
+  shaken: Float32Array;
+  calm: Float32Array;
+
+  constructor(look: Look, seed: number, fine: number) {
+    const random = mulberry32(seed);
+    const points: number[] = [];
+    const pins: number[] = [];
+    const add = (x: number, y: number, z: number, pin = false) => {
+      points.push(x, y, z);
+      pins.push(pin ? 1 : 0);
+      return points.length / 3 - 1;
+    };
+    const link = (a: number, b: number, kind: Kind, slack = 1) => {
+      const dx = points[b * 3] - points[a * 3];
+      const dy = points[b * 3 + 1] - points[a * 3 + 1];
+      const dz = points[b * 3 + 2] - points[a * 3 + 2];
+      const taut = kind === Kind.Spiral ? 0.992 : kind === Kind.Hub ? 0.99 : 0.982;
+      this.segments.push({
+        a,
+        b,
+        rest: Math.hypot(dx, dy, dz) * taut * slack,
+        kind,
+        alive: true,
+        fresh: 0
+      });
+    };
+
+    const hubY = look.hubLift * 0.5;
+    const hubX = (random() - 0.5) * 0.08;
+    this.hub = add(hubX, hubY, 0);
+
+    const corners = ANCHORS.map((_, i) => {
+      const [x, y, z] = anchorPoint(i);
+      return {
+        x,
+        y,
+        z,
+        angle: Math.atan2(y - hubY, x - hubX),
+        node: add(x, y, z, true)
+      };
+    }).sort((p, q) => p.angle - q.angle);
+
+    const reach = (angle: number) => {
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      for (let i = 0; i < corners.length; i++) {
+        const p = corners[i];
+        const q = corners[(i + 1) % corners.length];
+        const ex = q.x - p.x;
+        const ey = q.y - p.y;
+        const den = dx * ey - dy * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((p.x - hubX) * ey - (p.y - hubY) * ex) / den;
+        const u = ((p.x - hubX) * dy - (p.y - hubY) * dx) / den;
+        if (t > 0 && u >= 0 && u <= 1) return { t, edge: i, u };
+      }
+      return { t: 1, edge: 0, u: 0 };
+    };
+
+    const spokes = Math.max(12, Math.round(look.spokes * fine));
+    const turns = Math.max(10, Math.round(look.turns * fine));
+    const angles = Array.from({ length: spokes }, (_, i) => ((i + (random() - 0.5) * 0.35) / spokes) * Math.PI * 2 - Math.PI);
+    const ends = angles.map(reach);
+    this.radius = ends.reduce((sum, end) => sum + end.t, 0) / spokes;
+
+    const along: { r: number; node: number }[][] = angles.map(() => []);
+    const hubRings = [0.028, 0.05, 0.072, 0.094];
+    const free = 0.15;
+    const outer = this.radius * 0.9;
+    const spacing = (outer - free) / turns;
+    const rings: number[][] = hubRings.map(() => []);
+    const crossings: number[][] = [];
+    angles.forEach((angle, i) => {
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      const at = (r: number) => add(hubX + dx * r, hubY + dy * r, (random() - 0.5) * 0.004);
+      hubRings.forEach((r, k) => {
+        const node = at(r);
+        rings[k][i] = node;
+        along[i].push({ r, node });
+      });
+      const below = Math.max(0, -dy);
+      const step = spacing * (1 + (look.lopsided - 1) * below) * (1 / (1 + (look.lopsided - 1) * 0.35));
+      for (let j = 0; ; j++) {
+        const r = free + (j + i / spokes) * step;
+        if (r > ends[i].t * 0.94) break;
+        const node = at(r);
+        along[i].push({ r, node });
+        (crossings[j] ??= [])[i] = node;
+      }
+    });
+
+    const onEdge: { u: number; node: number }[][] = corners.map(() => []);
+    ends.forEach((end, i) => {
+      const p = corners[end.edge];
+      const q = corners[(end.edge + 1) % corners.length];
+      const node = add(p.x + (q.x - p.x) * end.u, p.y + (q.y - p.y) * end.u, p.z + (q.z - p.z) * end.u);
+      along[i].push({ r: end.t, node });
+      onEdge[end.edge].push({ u: end.u, node });
+    });
+
+    this.count = points.length / 3;
+    corners.forEach((p, i) => {
+      const chain = [p.node, ...onEdge[i].sort((a, b) => a.u - b.u).map((e) => e.node), corners[(i + 1) % corners.length].node];
+      for (let k = 1; k < chain.length; k++) link(chain[k - 1], chain[k], Kind.Frame);
+    });
+    along.forEach((chain) => {
+      let last = this.hub;
+      for (const { node } of chain) {
+        link(last, node, Kind.Spoke);
+        last = node;
+      }
+    });
+    rings.forEach((ring) => ring.forEach((node, i) => link(node, ring[(i + 1) % spokes], Kind.Hub, 1.01)));
+    crossings.forEach((ring, j) =>
+      ring.forEach((node, i) => {
+        if (node === undefined) return;
+        const next = i + 1 < spokes ? ring[i + 1] : crossings[j + 1]?.[0];
+        if (next === undefined) return;
+        this.spiral.push(this.segments.length);
+        link(node, next, Kind.Spiral, 1 + random() * 0.01);
+        if (random() < look.broken) {
+          this.segments[this.segments.length - 1].alive = false;
+        }
+      })
+    );
+
+    this.position = new Float32Array(points);
+    this.previous = new Float32Array(points);
+    this.inverseMass = new Float32Array(this.count).fill(1);
+    this.load = new Float32Array(this.count);
+    this.pinned = new Uint8Array(pins);
+    this.shaken = new Float32Array(this.count);
+    this.calm = new Float32Array(this.count);
+    for (let i = 0; i < this.count; i++) if (this.pinned[i]) this.inverseMass[i] = 0;
+    this.around = Array.from({ length: this.count }, () => []);
+    this.segments.forEach((s, i) => {
+      this.around[s.a].push(i);
+      this.around[s.b].push(i);
+    });
+  }
+
+  private unsettled = 120;
+  settled = false;
+
+  settle(budget = Infinity) {
+    if (this.settled) return true;
+    const until = performance.now() + budget;
+    while (this.unsettled > 0) {
+      this.step(1 / 60, 8);
+      this.unsettled -= 1;
+      if (performance.now() >= until) break;
+    }
+    if (this.unsettled > 0) return false;
+    this.previous.set(this.position);
+    this.shaken.fill(0);
+    this.calm.fill(0);
+    this.time = 0;
+    this.settled = true;
+    return true;
+  }
+
+  weigh() {
+    for (let i = 0; i < this.count; i++) this.inverseMass[i] = this.pinned[i] ? 0 : 1 / (1 + this.load[i] * 2.4e5);
+  }
+
+  applyImpulse(node: number, ix: number, iy: number, iz: number) {
+    if (node < 0 || node >= this.count || this.inverseMass[node] === 0 || node === this.grabbed) return;
+    const a = node * 3;
+    const scale = this.inverseMass[node];
+    this.previous[a] -= ix * scale;
+    this.previous[a + 1] -= iy * scale;
+    this.previous[a + 2] -= iz * scale;
+  }
+
+  private getReachableSet() {
+    const visited = new Uint8Array(this.count);
+    visited[this.hub] = 1;
+    const queue = [this.hub];
+    for (let h = 0; h < queue.length; h++) {
+      const n = queue[h];
+      for (const s of this.around[n]) {
+        const seg = this.segments[s];
+        if (!seg.alive) continue;
+        const m = seg.a === n ? seg.b : seg.a;
+        if (visited[m] || this.pinned[m]) continue;
+        visited[m] = 1;
+        queue.push(m);
+      }
+    }
+    return { visited, queue };
+  }
+
+  findReachableSpiralNode(random: () => number = Math.random) {
+    const { visited, queue } = this.getReachableSet();
+    const p = this.position;
+    const hx = p[this.hub * 3];
+    const hy = p[this.hub * 3 + 1];
+    const minR = this.radius * 0.25;
+    const maxR = this.radius * 0.84;
+    const candidates: number[] = [];
+
+    for (const segIdx of this.spiral) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive) continue;
+      for (const n of [seg.a, seg.b]) {
+        if (!visited[n] || this.pinned[n] || n === this.hub) continue;
+        const d = Math.hypot(p[n * 3] - hx, p[n * 3 + 1] - hy);
+        if (d >= minR && d <= maxR) candidates.push(n);
+      }
+    }
+
+    if (candidates.length > 0) {
+      return candidates[Math.floor(random() * candidates.length)];
+    }
+
+    const fallback = queue.filter((n) => n !== this.hub && !this.pinned[n]);
+    if (fallback.length === 0) return -1;
+    return fallback[Math.floor(random() * fallback.length)];
+  }
+
+  // 在网心正下方第 1~2 圈螺旋丝挑选唯一中心储粮挂载点，视觉上干净且贴合网面
+  findCenterStorageNode() {
+    const { visited } = this.getReachableSet();
+    const p = this.position;
+    const hx = p[this.hub * 3];
+    const hy = p[this.hub * 3 + 1];
+    const targetY = hy - this.radius * 0.14;
+    let best = -1;
+    let bestScore = Infinity;
+
+    for (const segIdx of this.spiral) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive) continue;
+      for (const n of [seg.a, seg.b]) {
+        if (!visited[n] || this.pinned[n] || n === this.hub) continue;
+        const nx = p[n * 3];
+        const ny = p[n * 3 + 1];
+        const distHub = Math.hypot(nx - hx, ny - hy);
+        if (distHub < this.radius * 0.08 || distHub > this.radius * 0.25) continue;
+        // 越靠近网心正下方中轴线得分越低（越优）
+        const score = Math.abs(nx - hx) * 1.8 + Math.abs(ny - targetY) + (ny > hy ? 0.4 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = n;
+        }
+      }
+    }
+
+    if (best >= 0) return best;
+    return this.findStorageNode(new Set<number>());
+  }
+
+  // 在网心附近挑选一个尚未被占用的储粮挂载点，用于永久悬挂丝茧
+  findStorageNode(occupied: Set<number>, random: () => number = Math.random) {
+    const { visited } = this.getReachableSet();
+    const p = this.position;
+    const hx = p[this.hub * 3];
+    const hy = p[this.hub * 3 + 1];
+    const minR = this.radius * 0.17;
+    const maxR = this.radius * 0.48;
+    const candidates: number[] = [];
+
+    for (const segIdx of this.spiral) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive) continue;
+      for (const n of [seg.a, seg.b]) {
+        if (!visited[n] || this.pinned[n] || n === this.hub || occupied.has(n)) continue;
+        const d = Math.hypot(p[n * 3] - hx, p[n * 3 + 1] - hy);
+        if (d >= minR && d <= maxR) candidates.push(n);
+      }
+    }
+
+    if (candidates.length > 0) {
+      return candidates[Math.floor(random() * candidates.length)];
+    }
+    return -1;
+  }
+
+  getBrokenSegments() {
+    const { visited } = this.getReachableSet();
+    const broken: number[] = [];
+    for (let i = 0; i < this.segments.length; i++) {
+      const seg = this.segments[i];
+      if (seg.alive) continue;
+      if (this.pinned[seg.a] || this.pinned[seg.b]) continue;
+      if (visited[seg.a] || visited[seg.b]) broken.push(i);
+    }
+    return broken;
+  }
+
+  countBroken() {
+    let n = 0;
+    for (const seg of this.segments) {
+      if (!seg.alive) n++;
+    }
+    return n;
+  }
+
+  repairSegment(segIndex: number) {
+    const seg = this.segments[segIndex];
+    if (!seg || seg.alive) return false;
+    seg.alive = true;
+    seg.fresh = 1;
+    for (const n of [seg.a, seg.b]) {
+      if (this.pinned[n] || n === this.grabbed) continue;
+      const o = n * 3;
+      this.previous[o] = this.position[o] - (this.position[o] - this.previous[o]) * 0.25;
+      this.previous[o + 1] = this.position[o + 1] - (this.position[o + 1] - this.previous[o + 1]) * 0.25;
+      this.previous[o + 2] = this.position[o + 2] - (this.position[o + 2] - this.previous[o + 2]) * 0.25;
+    }
+    return true;
+  }
+
+  breakSpiralNear(node: number) {
+    if (node < 0 || node >= this.count) return false;
+    const p = this.position;
+    for (const segIdx of this.around[node]) {
+      const seg = this.segments[segIdx];
+      if (!seg.alive || seg.kind !== Kind.Spiral) continue;
+      if (this.pinned[seg.a] || this.pinned[seg.b]) continue;
+      seg.alive = false;
+      const a = seg.a * 3;
+      const b = seg.b * 3;
+      this.snapped.push({
+        x: (p[a] + p[b]) / 2,
+        y: (p[a + 1] + p[b + 1]) / 2,
+        z: (p[a + 2] + p[b + 2]) / 2,
+        kind: seg.kind
+      });
+      return true;
+    }
+    return false;
+  }
+
+  step(delta: number, iterations: number) {
+    if (!(delta > 0)) return;
+    const substeps = 2;
+    const dt = Math.min(delta, 1 / 30) / substeps;
+    const p = this.position;
+    const q = this.previous;
+
+    for (let s = 0; s < substeps; s++) {
+      this.time += dt;
+      const t = this.time;
+      for (let i = 0; i < this.count; i++) {
+        if (this.inverseMass[i] === 0 || i === this.grabbed) continue;
+        const a = i * 3;
+        const x = p[a];
+        const y = p[a + 1];
+        const z = p[a + 2];
+        const keep = 0.993 - this.load[i] * 900;
+        const vx = (x - q[a]) * keep;
+        const vy = (y - q[a + 1]) * keep;
+        const vz = (z - q[a + 2]) * keep;
+        q[a] = x;
+        q[a + 1] = y;
+        q[a + 2] = z;
+        const push = this.wind * (0.6 + 0.4 * Math.sin(t * 1.7 + x * 2.3 + y * 1.1) + 0.25 * Math.sin(t * 5.3 - y * 6 + x * 3));
+        p[a] = x + vx + push * 0.15 * dt * dt;
+        p[a + 1] = y + vy - 0.5 * dt * dt;
+        p[a + 2] = z + vz + push * dt * dt;
+      }
+      if (this.grabbed >= 0) {
+        const g = this.grabbed * 3;
+        for (let k = 0; k < 3; k++) {
+          q[g + k] = p[g + k];
+          p[g + k] += (this.target[k] - p[g + k]) * 0.5;
+        }
+      }
+      for (let n = 0; n < iterations; n++) {
+        for (const seg of this.segments) {
+          if (!seg.alive) continue;
+          const wa = seg.a === this.grabbed ? 0 : this.inverseMass[seg.a];
+          const wb = seg.b === this.grabbed ? 0 : this.inverseMass[seg.b];
+          const sum = wa + wb;
+          if (sum === 0) continue;
+          const a = seg.a * 3;
+          const b = seg.b * 3;
+          const dx = p[b] - p[a];
+          const dy = p[b + 1] - p[a + 1];
+          const dz = p[b + 2] - p[a + 2];
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (d <= seg.rest || d === 0) continue;
+          const k = ((d - seg.rest) / (d * sum)) * (seg.kind === Kind.Spiral ? 0.8 : 1);
+          p[a] += dx * k * wa;
+          p[a + 1] += dy * k * wa;
+          p[a + 2] += dz * k * wa;
+          p[b] -= dx * k * wb;
+          p[b + 1] -= dy * k * wb;
+          p[b + 2] -= dz * k * wb;
+        }
+      }
+    }
+
+    for (let i = 0; i < this.count; i++) {
+      const a = i * 3;
+      const speed = Math.hypot(p[a] - q[a], p[a + 1] - q[a + 1], p[a + 2] - q[a + 2]) / dt;
+      this.calm[i] += (speed - this.calm[i]) * 0.04;
+      this.shaken[i] = Math.max(this.shaken[i] * 0.9, speed - this.calm[i] * 1.5);
+    }
+
+    for (const seg of this.segments) {
+      if (seg.fresh > 0) seg.fresh = Math.max(0, seg.fresh - delta * 0.45);
+    }
+
+    if (this.grabbed >= 0) {
+      for (const seg of this.segments) {
+        if (!seg.alive) continue;
+        const a = seg.a * 3;
+        const b = seg.b * 3;
+        const d = Math.hypot(p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]);
+        if (d > seg.rest * (seg.kind === Kind.Spiral ? 1.9 : seg.kind === Kind.Hub ? 1.7 : 1.45)) {
+          seg.alive = false;
+          this.snapped.push({
+            x: (p[a] + p[b]) / 2,
+            y: (p[a + 1] + p[b + 1]) / 2,
+            z: (p[a + 2] + p[b + 2]) / 2,
+            kind: seg.kind
+          });
+        }
+      }
+    }
+  }
+
+  pick(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, within: number) {
+    const p = this.position;
+    let best = -1;
+    let bestScore = within;
+    let bestT = 0;
+    for (const seg of this.segments) {
+      if (!seg.alive) continue;
+      const a = seg.a * 3;
+      const b = seg.b * 3;
+      const ux = p[b] - p[a];
+      const uy = p[b + 1] - p[a + 1];
+      const uz = p[b + 2] - p[a + 2];
+      const wx = p[a] - ox;
+      const wy = p[a + 1] - oy;
+      const wz = p[a + 2] - oz;
+      const uu = ux * ux + uy * uy + uz * uz;
+      const ud = ux * dx + uy * dy + uz * dz;
+      const uw = ux * wx + uy * wy + uz * wz;
+      const dw = dx * wx + dy * wy + dz * wz;
+      const den = uu - ud * ud;
+      const k = den > 1e-12 ? Math.max(0, Math.min(1, (ud * dw - uw) / den)) : 0;
+      const qx = p[a] + ux * k - ox;
+      const qy = p[a + 1] + uy * k - oy;
+      const qz = p[a + 2] + uz * k - oz;
+      const t = qx * dx + qy * dy + qz * dz;
+      if (t <= 0) continue;
+      const miss = Math.hypot(qx - dx * t, qy - dy * t, qz - dz * t) / t;
+      if (miss < bestScore) {
+        const end = k < 0.5 ? seg.a : seg.b;
+        const other = k < 0.5 ? seg.b : seg.a;
+        best = this.pinned[end] ? (this.pinned[other] ? -1 : other) : end;
+        if (best < 0) continue;
+        bestScore = miss;
+        bestT = t;
+      }
+    }
+    return best < 0 ? null : { node: best, distance: bestT };
+  }
+
+  path(from: number, to: number) {
+    const came = new Int32Array(this.count).fill(-1);
+    came[from] = from;
+    const queue = [from];
+    for (let h = 0; h < queue.length; h++) {
+      const n = queue[h];
+      if (n === to) break;
+      for (const s of this.around[n]) {
+        const seg = this.segments[s];
+        if (!seg.alive) continue;
+        const m = seg.a === n ? seg.b : seg.a;
+        if (came[m] >= 0 || this.pinned[m]) continue;
+        came[m] = n;
+        queue.push(m);
+      }
+    }
+    if (came[to] < 0) return [];
+    const route = [to];
+    while (route[route.length - 1] !== from) route.push(came[route[route.length - 1]]);
+    return route.reverse();
+  }
+}

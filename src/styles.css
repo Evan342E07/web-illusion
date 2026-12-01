@@ -1,0 +1,548 @@
+:root {
+  color-scheme: dark;
+  --glass: rgba(12, 15, 24, 0.58);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --ink: rgba(245, 248, 255, 0.94);
+  --dim: rgba(220, 228, 242, 0.65);
+  --accent: #f3b5d2;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root,
+.app-root,
+.stage-wrap {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070910;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.stage-wrap {
+  position: fixed;
+  inset: 0;
+  user-select: none;
+}
+
+.stage-wrap canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  touch-action: none;
+}
+
+.hud-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* 左上角一体化状态卡 */
+.eco-card {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 244px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.eco-card-slowmo {
+  border-color: rgba(255, 136, 194, 0.72);
+  box-shadow: 0 0 26px rgba(255, 114, 198, 0.34);
+}
+
+.eco-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff;
+}
+
+.eco-mode-tag {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.eco-status-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.eco-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.eco-status-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slowmo-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 116, 184, 0.26);
+  color: #ffc2e2;
+  flex-shrink: 0;
+}
+
+.eco-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.eco-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-spawn {
+  flex: 1;
+  appearance: none;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.16s ease;
+}
+
+.btn-spawn:hover {
+  background: rgba(255, 255, 255, 0.19);
+}
+
+.btn-ghost {
+  appearance: none;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  border-radius: 9px;
+  padding: 6px 8px;
+  font-size: 11px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+/* 右上角工具栏 */
+.top-right-bar {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.pill-btn {
+  appearance: none;
+  cursor: pointer;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.16s ease;
+}
+
+.pill-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 技术说明浮窗 */
+.info-popover {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  width: min(340px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(12, 15, 24, 0.86);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  z-index: 20;
+}
+
+.info-popover h3 {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.info-popover ul {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.info-popover strong {
+  color: var(--ink);
+}
+
+/* 右侧控制面板 */
+.control-panel {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  width: 268px;
+  max-height: calc(100dvh - 102px);
+  overflow-y: auto;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px;
+  border-radius: 14px;
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+}
+
+.panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.panel-label {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.choice-grid.three-col {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.choice-grid.four-col {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.choice-btn {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.choice-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.choice-btn.active {
+  background: rgba(255, 255, 255, 0.9);
+  color: #10131d;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.swatch {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.swatch i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: block;
+}
+
+.toggle-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.seg-switch {
+  display: inline-flex;
+  border-radius: 8px;
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.seg-switch button {
+  appearance: none;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.seg-switch button.on {
+  background: #fff;
+  color: #10131d;
+  font-weight: 600;
+}
+
+.slider-row {
+  gap: 5px;
+}
+
+.slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.slider-head output {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-row input[type="range"] {
+  width: 100%;
+  accent-color: #f3b5d2;
+  cursor: pointer;
+}
+
+.switch-input {
+  width: 16px;
+  height: 16px;
+  accent-color: #f3b5d2;
+  cursor: pointer;
+}
+
+.panel-footer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.btn-secondary {
+  appearance: none;
+  cursor: pointer;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  font-size: 12px;
+  transition: background 0.15s ease;
+}
+
+.btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.backend-note {
+  text-align: center;
+  font-size: 10.5px;
+  color: rgba(220, 228, 242, 0.48);
+  padding-top: 2px;
+}
+
+/* 底部微弱操作提示 */
+.bottom-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  font-size: 11.5px;
+  color: rgba(240, 244, 255, 0.56);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 加载层与报错层 */
+.loading-veil,
+.error-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #070910;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.loading-spinner {
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.error-card {
+  max-width: 380px;
+  padding: 20px 24px;
+  border-radius: 14px;
+  background: rgba(18, 20, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.btn-primary {
+  appearance: none;
+  cursor: pointer;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 0;
+  background: #fff;
+  color: #10131d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  background: rgba(5, 7, 12, 0.32);
+  pointer-events: auto;
+}
+
+@media (max-width: 768px) {
+  .eco-card {
+    top: max(10px, env(safe-area-inset-top));
+    left: 10px;
+    width: 196px;
+    padding: 9px 11px;
+    gap: 6px;
+  }
+  .brand-name {
+    font-size: 14px;
+  }
+  .top-right-bar {
+    top: max(10px, env(safe-area-inset-top));
+    right: 10px;
+    gap: 6px;
+  }
+  .pill-btn {
+    padding: 7px 10px;
+    font-size: 11.5px;
+    min-height: 34px;
+  }
+  .btn-spawn,
+  .btn-ghost {
+    min-height: 34px;
+  }
+  .info-popover {
+    top: calc(max(10px, env(safe-area-inset-top)) + 44px);
+    right: 10px;
+    left: 10px;
+    width: auto;
+  }
+  .control-panel {
+    position: fixed;
+    top: auto;
+    right: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 25;
+    width: 100%;
+    max-height: 58dvh;
+    border-radius: 18px 18px 0 0;
+    padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+    background: rgba(12, 15, 24, 0.88);
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.52);
+  }
+  .choice-btn {
+    min-height: 36px;
+    font-size: 12px;
+  }
+  .bottom-hint {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    font-size: 11px;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

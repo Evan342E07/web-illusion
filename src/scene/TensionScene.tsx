@@ -1,0 +1,455 @@
+import { Canvas, extend, useFrame, useThree, type ThreeToJSXElements } from "@react-three/fiber";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as THREE from "three/webgpu";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { sound } from "../audio/sound";
+import { Air } from "./air";
+import { aim, Backdrop, Bokeh, sky, useSkyEase } from "./backdrop";
+import { bead, Dew, dewCap, type Drop } from "./dew";
+import { eco, emitMist, notifyEco, requestSpawnPrey, resetEcoForWeb, stepEco, triggerPulse, type PreyKind } from "./eco";
+import { Garden } from "./garden";
+import { Mist } from "./mist";
+import { PreyManager } from "./prey";
+import { Silk } from "./silk";
+import { alarm, Spider } from "./spider";
+import { KINDS, LOOKS, type QualityTier, type SpeciesChoice, type Version } from "./versions";
+import { Kind, Web } from "./web";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare module "@react-three/fiber" {
+  // eslint-disable-next-line @typescript-eslint/no-empty-object-type
+  interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
+}
+
+extend(THREE as never);
+
+export type SceneSettings = {
+  version: Version;
+  species: SpeciesChoice;
+  manualMode: boolean;
+  preyKind: "random" | PreyKind;
+  slowmo: boolean;
+  autoRepair: boolean;
+  dewScale: number;
+  wind: number;
+  quality: QualityTier;
+  respinKey: number;
+};
+
+type Spun = { key: string; web: Web; drops: Drop[] };
+
+class SceneErrorBoundary extends Component<{ onError: (msg: string) => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(err: Error) {
+    console.error(err);
+    this.props.onError(err.message || "三维场景渲染异常");
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+function RigAndInteraction({
+  web,
+  look,
+  settings,
+  defaultCamPos,
+  onWebExposure
+}: {
+  web: Web;
+  look: (typeof LOOKS)[Version];
+  settings: SceneSettings;
+  defaultCamPos: [number, number, number];
+  onWebExposure: (exp: number) => void;
+}) {
+  const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
+  const dom = useThree((s) => s.gl.domElement) as HTMLCanvasElement;
+  const controls = useMemo(() => {
+    const orbit = new OrbitControls(camera, dom);
+    orbit.enableDamping = true;
+    orbit.dampingFactor = 0.06;
+    orbit.rotateSpeed = 0.55;
+    orbit.panSpeed = 0.65;
+    orbit.minDistance = 0.75;
+    orbit.maxDistance = 8.5;
+    orbit.target.set(0, 0, 0);
+    return orbit;
+  }, [camera, dom]);
+
+  useEffect(() => {
+    return () => controls.dispose();
+  }, [controls]);
+
+  useEffect(() => {
+    onWebExposure(look.exposure);
+  }, [look.exposure, onWebExposure]);
+
+  // 指针拨丝交互（命中蛛丝时锁定相机转动；多指触控立即交还给 OrbitControls 双指缩放）
+  const raycaster = useMemo(() => new THREE.Raycaster(), []);
+  const dragPlane = useMemo(() => new THREE.Plane(), []);
+  const dragPoint = useMemo(() => new THREE.Vector3(), []);
+  const camDir = useMemo(() => new THREE.Vector3(), []);
+  const activePointers = useRef(new Set<number>());
+  const pull = useRef({
+    node: -1,
+    start: new THREE.Vector3(),
+    drawn: 0,
+    sangAt: 0,
+    pointerId: -1
+  });
+  const reach = useMemo(() => (typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 0.028 : 0.0085), []);
+
+  useEffect(() => {
+    const getNdc = (e: PointerEvent) => {
+      const rect = dom.getBoundingClientRect();
+      return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    };
+
+    const releaseGrab = () => {
+      const pid = pull.current.pointerId;
+      pull.current.pointerId = -1;
+      web.grabbed = -1;
+      controls.enabled = true;
+      dom.style.cursor = "default";
+      if (pid >= 0 && dom.hasPointerCapture(pid)) dom.releasePointerCapture(pid);
+    };
+
+    const onDown = (e: PointerEvent) => {
+      activePointers.current.add(e.pointerId);
+      // 手机端双指捏合缩放时立刻释放拨丝抓取，防止阻断双指操作
+      if (activePointers.current.size >= 2) {
+        if (pull.current.pointerId >= 0) releaseGrab();
+        return;
+      }
+      if (e.button !== 0 || pull.current.pointerId >= 0) return;
+      const ndc = getNdc(e);
+      raycaster.setFromCamera(ndc, camera);
+      const r = raycaster.ray;
+      const hit = web.pick(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z, reach);
+      if (!hit) return;
+
+      controls.enabled = false;
+      dom.setPointerCapture(e.pointerId);
+      const pt = r.at(hit.distance, new THREE.Vector3());
+      camera.getWorldDirection(camDir);
+      dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), pt);
+
+      web.grabbed = hit.node;
+      web.target.set([pt.x, pt.y, pt.z]);
+      pull.current = {
+        node: hit.node,
+        start: pt.clone(),
+        drawn: 0,
+        sangAt: performance.now(),
+        pointerId: e.pointerId
+      };
+      alarm.node = hit.node;
+      alarm.at = performance.now();
+      triggerPulse(pt.x, pt.y, pt.z, look.pulseColor, 0.85, 1.9);
+      dom.style.cursor = "grabbing";
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (activePointers.current.size >= 2) return;
+      const ndc = getNdc(e);
+      raycaster.setFromCamera(ndc, camera);
+      const r = raycaster.ray;
+
+      if (pull.current.pointerId === e.pointerId && web.grabbed >= 0) {
+        if (r.intersectPlane(dragPlane, dragPoint)) {
+          web.target.set([dragPoint.x, dragPoint.y, dragPoint.z]);
+          const drawn = dragPoint.distanceTo(pull.current.start);
+          pull.current.drawn = drawn;
+          const now = performance.now();
+          if (drawn > 0.04 && now - pull.current.sangAt > 140) {
+            pull.current.sangAt = now;
+            sound.playPluck(0.1 + Math.min(0.22, drawn * 0.4), 1 + drawn * 2.2, dragPoint.x * 0.4);
+          }
+        }
+        return;
+      }
+
+      if (pull.current.pointerId < 0) {
+        const hit = web.pick(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z, reach);
+        dom.style.cursor = hit ? "grab" : "default";
+      }
+    };
+
+    const onUp = (e: PointerEvent) => {
+      activePointers.current.delete(e.pointerId);
+      if (pull.current.pointerId !== e.pointerId) return;
+      pull.current.pointerId = -1;
+      controls.enabled = true;
+      dom.style.cursor = "default";
+      if (dom.hasPointerCapture(e.pointerId)) dom.releasePointerCapture(e.pointerId);
+
+      const node = web.grabbed;
+      const drawn = pull.current.drawn;
+      web.grabbed = -1;
+      if (node < 0) return;
+      web.previous[node * 3 + 2] += 0.014;
+      const nx = web.position[node * 3];
+      const ny = web.position[node * 3 + 1];
+      const nz = web.position[node * 3 + 2];
+      triggerPulse(nx, ny, nz, look.pulseColor, 1.15 + Math.min(0.5, drawn * 1.4), 2.25);
+      sound.playPluck(0.38 + Math.min(0.45, drawn * 1.4), 0.8 + Math.min(1.2, drawn * 1.5) + Math.random() * 0.1, nx * 0.4);
+      alarm.node = node;
+      alarm.at = performance.now();
+    };
+
+    const onDblClick = () => {
+      camera.position.set(...defaultCamPos);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    };
+
+    dom.addEventListener("pointerdown", onDown);
+    dom.addEventListener("pointermove", onMove);
+    dom.addEventListener("pointerup", onUp);
+    dom.addEventListener("pointercancel", onUp);
+    dom.addEventListener("dblclick", onDblClick);
+    return () => {
+      dom.removeEventListener("pointerdown", onDown);
+      dom.removeEventListener("pointermove", onMove);
+      dom.removeEventListener("pointerup", onUp);
+      dom.removeEventListener("pointercancel", onUp);
+      dom.removeEventListener("dblclick", onDblClick);
+    };
+  }, [camera, controls, defaultCamPos, dom, dragPlane, dragPoint, camDir, look.pulseColor, raycaster, reach, web]);
+
+  const scratch = useMemo(() => new THREE.Vector3(), []);
+  const storm = useRef({ next: 5, flash: 0, thunder: -1 });
+
+  useFrame((_, rawDelta) => {
+    const realDelta = Math.min(rawDelta, 1 / 20);
+    const simDelta = stepEco(realDelta);
+    sound.tick(realDelta);
+
+    const t = web.time;
+    const gust = Math.max(0, Math.sin(t * 0.37) * Math.sin(t * 0.13 + 1)) * look.gusts * 3;
+    web.wind = settings.wind * look.wind * (1.6 + gust) * 4;
+    web.step(simDelta, settings.quality === "low" ? 6 : 10);
+
+    for (const snap of web.snapped) {
+      // 断丝瞬间迸发细碎水雾微珠并播放断丝音效
+      emitMist(snap.x, snap.y, snap.z, "#e4f6ff");
+      sound.playSnap(snap.kind === Kind.Spiral ? 0.38 : 0.65, snap.kind === Kind.Spiral ? 1.3 : 0.9, snap.x * 0.4);
+    }
+    web.snapped.length = 0;
+
+    if (look.air === "neonrain") {
+      for (let k = 0; k < 26 * simDelta * 60 * 0.1; k++) {
+        const i = Math.floor(Math.random() * web.count);
+        if (!web.pinned[i]) web.previous[i * 3 + 2] += 0.004 + Math.random() * 0.006;
+      }
+      const s = storm.current;
+      s.next -= realDelta;
+      if (s.next <= 0) {
+        s.next = 8 + Math.random() * 14;
+        s.flash = 1;
+        s.thunder = 0.6 + Math.random() * 1.2;
+      }
+      s.flash = Math.max(0, s.flash - realDelta * 3.5);
+      sky.flash.value = s.flash * (s.flash > 0.7 || (s.flash > 0.35 && s.flash < 0.5) ? 1 : 0.35);
+      if (s.thunder > 0) {
+        s.thunder -= realDelta;
+        if (s.thunder <= 0) sound.playThunder();
+      }
+    } else {
+      sky.flash.value = 0;
+    }
+
+    // 慢动作子弹时间期间相机微焦距呼吸 + 焦点缓移向入网点
+    const targetFov = eco.slowmoTimer > 0 ? 34.2 : 36;
+    if (Math.abs(camera.fov - targetFov) > 0.01) {
+      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-realDelta * 6));
+      camera.updateProjectionMatrix();
+    }
+    if (eco.slowmoTimer > 0) {
+      controls.target.lerp(eco.slowmoFocus, 1 - Math.exp(-realDelta * 4));
+    } else {
+      const hub = web.hub * 3;
+      controls.target.lerp(scratch.set(web.position[hub], web.position[hub + 1], web.position[hub + 2]), 1 - Math.exp(-realDelta * 3));
+    }
+    controls.update();
+  });
+
+  return null;
+}
+
+function StageContent({
+  settings,
+  defaultCamPos,
+  onWebExposure
+}: {
+  settings: SceneSettings;
+  defaultCamPos: [number, number, number];
+  onWebExposure: (exp: number) => void;
+}) {
+  const version = settings.version;
+  const look = LOOKS[version];
+  const activeSpecies = settings.species === "auto" ? look.spider : settings.species;
+  const fine = settings.quality === "low" ? 0.72 : settings.quality === "medium" ? 0.88 : 1;
+  const cap = dewCap(settings.quality);
+
+  const spun = useRef(new Map<string, Spun>());
+  const spin = (v: Version, seed: number): Spun => {
+    const key = `${v} ${seed} ${fine} ${cap}`;
+    let made = spun.current.get(key);
+    if (!made) {
+      const web = new Web(LOOKS[v], seed * 13 + v.length, fine);
+      made = { key, web, drops: bead(web, LOOKS[v], cap, seed) };
+      spun.current.set(key, made);
+    }
+    return made;
+  };
+
+  const webs = useMemo(() => {
+    const all = {} as Record<Version, Spun>;
+    for (const v of KINDS) {
+      all[v] = spin(v, settings.respinKey);
+      all[v].web.settle();
+    }
+    const keep = new Set(KINDS.map((v) => all[v].key));
+    for (const key of spun.current.keys()) if (!keep.has(key)) spun.current.delete(key);
+    return all;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.respinKey, fine, cap]);
+
+  const web = webs[version].web;
+
+  const first = useRef(true);
+  useEffect(() => {
+    aim(look, first.current);
+    first.current = false;
+  }, [look]);
+  useSkyEase();
+
+  return (
+    <>
+      <RigAndInteraction web={web} look={look} settings={settings} defaultCamPos={defaultCamPos} onWebExposure={onWebExposure} />
+      <Backdrop />
+      <Garden version={version} fine={settings.quality === "low" ? 0.55 : settings.quality === "medium" ? 0.8 : 1} />
+      {KINDS.map((v) => (
+        <group key={v} visible={v === version}>
+          <Bokeh look={LOOKS[v]} tier={settings.quality} />
+          <Silk web={webs[v].web} look={LOOKS[v]} active={v === version} />
+          <Dew web={webs[v].web} drops={webs[v].drops} look={LOOKS[v]} tier={settings.quality} active={v === version} />
+          <PreyManager web={webs[v].web} look={LOOKS[v]} active={v === version} />
+          <Spider web={webs[v].web} look={LOOKS[v]} species={activeSpecies} active={v === version} />
+          <Air look={LOOKS[v]} tier={settings.quality} active={v === version} />
+        </group>
+      ))}
+      <Mist active />
+    </>
+  );
+}
+
+export function TensionScene({
+  settings,
+  onReady,
+  onBackendInfo
+}: {
+  settings: SceneSettings;
+  onReady: () => void;
+  onBackendInfo: (info: string) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const rendererRef = useRef<THREE.WebGPURenderer | null>(null);
+  const making = useRef<Promise<never> | null>(null);
+
+  useEffect(() => {
+    eco.manualMode = settings.manualMode;
+    eco.slowmoEnabled = settings.slowmo;
+    eco.autoRepair = settings.autoRepair;
+    eco.preferredPrey = settings.preyKind;
+    eco.dewScale = settings.dewScale;
+    notifyEco(true);
+  }, [settings.manualMode, settings.slowmo, settings.autoRepair, settings.preyKind, settings.dewScale]);
+
+  useEffect(() => {
+    sound.setAmbience(settings.version);
+    resetEcoForWeb();
+  }, [settings.version, settings.respinKey]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+      if (e.key === "f" || e.key === "F") requestSpawnPrey();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const handleExposure = useCallback((exp: number) => {
+    if (rendererRef.current) {
+      rendererRef.current.toneMappingExposure = exp;
+    }
+  }, []);
+
+  const isMobile = useMemo(() => typeof window !== "undefined" && (window.innerWidth <= 768 || window.matchMedia("(pointer: coarse)").matches), []);
+  const defaultCamPos = useMemo<[number, number, number]>(
+    () => (typeof window !== "undefined" && window.innerHeight > window.innerWidth ? [0.08, 0.04, 3.68] : [0.16, 0.06, 3.05]),
+    []
+  );
+  const forceWebGL = useMemo(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("webgl") === "1", []);
+
+  return (
+    <div className="stage-wrap">
+      <Canvas
+        dpr={isMobile ? [1, 1.75] : [1, 2]}
+        camera={{ position: defaultCamPos, fov: 36, near: 0.05, far: 120 }}
+        gl={(props) =>
+          (making.current ??= (async () => {
+            let renderer = new THREE.WebGPURenderer({ ...(props as object), antialias: true, alpha: false, ...(forceWebGL ? { forceWebGL: true } : {}) });
+            try {
+              await renderer.init();
+            } catch (err) {
+              console.warn("WebGPU 初始化回退到 WebGL 2:", err);
+              renderer = new THREE.WebGPURenderer({ ...(props as object), antialias: true, alpha: false, forceWebGL: true });
+              try {
+                await renderer.init();
+              } catch (again) {
+                console.error(again);
+                setError("当前浏览器无法初始化 WebGPU 或 WebGL 2，请开启硬件加速或使用新版 Chrome / Edge。");
+                return new Promise<never>(() => {});
+              }
+            }
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = LOOKS[settings.version].exposure;
+            (renderer as unknown as { onDeviceLost?: (info: { message: string }) => void }).onDeviceLost = (info) => {
+              setError(`图形设备已重置（${info.message || "显存不足"}），请刷新页面重试。`);
+            };
+            rendererRef.current = renderer;
+            const isWebGPU = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
+            onBackendInfo(isWebGPU ? "WebGPU 原生高清" : "WebGL 2 兼容高清");
+            making.current = null;
+            onReady();
+            return renderer as never;
+          })())
+        }
+      >
+        <SceneErrorBoundary onError={setError}>
+          <StageContent settings={settings} defaultCamPos={defaultCamPos} onWebExposure={handleExposure} />
+        </SceneErrorBoundary>
+      </Canvas>
+
+      {error ? (
+        <div className="error-overlay" role="alert">
+          <div className="error-card">
+            <p>{error}</p>
+            <button type="button" className="btn-primary" onClick={() => window.location.reload()}>
+              重新加载
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
