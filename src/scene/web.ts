@@ -455,6 +455,134 @@ export class Web {
     return -1;
   }
 
+  // 采样 (x, y) 处动态变形网面的高度与局部平均法线（对齐 +Z 前侧）
+  sampleSurface(
+    x: number,
+    y: number,
+    outPos: { set: (x: number, y: number, z: number) => void },
+    outNormal: { set: (x: number, y: number, z: number) => void },
+    hintNode = -1
+  ) {
+    const { visited } = this.getMainConnectedSet();
+    const p = this.position;
+
+    let center = -1;
+    let bestD2 = Infinity;
+    if (hintNode >= 0 && hintNode < this.count && visited[hintNode] && this.hasAliveSegment(hintNode)) {
+      center = hintNode;
+      bestD2 = (p[hintNode * 3] - x) ** 2 + (p[hintNode * 3 + 1] - y) ** 2;
+      for (const s of this.around[hintNode]) {
+        const seg = this.segments[s];
+        if (!seg.alive) continue;
+        const nb = seg.a === hintNode ? seg.b : seg.a;
+        if (!visited[nb] || !this.hasAliveSegment(nb)) continue;
+        const d2 = (p[nb * 3] - x) ** 2 + (p[nb * 3 + 1] - y) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          center = nb;
+        }
+      }
+    }
+    if (center < 0 || bestD2 > 0.09) {
+      for (let i = 0; i < this.count; i++) {
+        if (!visited[i] || !this.hasAliveSegment(i)) continue;
+        const d2 = (p[i * 3] - x) ** 2 + (p[i * 3 + 1] - y) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          center = i;
+        }
+      }
+    }
+
+    if (center < 0) {
+      outPos.set(x, y, 0);
+      outNormal.set(0, 0, 1);
+      return;
+    }
+
+    const cx = p[center * 3];
+    const cy = p[center * 3 + 1];
+    const cz = p[center * 3 + 2];
+
+    // 收集 1-ring（不足时补全 2-ring）存活邻居并按绕中心极角排序计算稳定三角扇法线
+    const ring = new Set<number>();
+    for (const s of this.around[center]) {
+      const seg = this.segments[s];
+      if (!seg.alive) continue;
+      const nb = seg.a === center ? seg.b : seg.a;
+      if (nb !== center) ring.add(nb);
+    }
+    if (ring.size < 2) {
+      for (const first of Array.from(ring)) {
+        for (const s of this.around[first]) {
+          const seg = this.segments[s];
+          if (!seg.alive) continue;
+          const nb = seg.a === first ? seg.b : seg.a;
+          if (nb !== center) ring.add(nb);
+        }
+      }
+    }
+
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+
+    if (ring.size >= 2) {
+      const sorted = Array.from(ring)
+        .map((n) => ({
+          dx: p[n * 3] - cx,
+          dy: p[n * 3 + 1] - cy,
+          dz: p[n * 3 + 2] - cz,
+          ang: Math.atan2(p[n * 3 + 1] - cy, p[n * 3] - cx)
+        }))
+        .sort((a, b) => a.ang - b.ang);
+
+      for (let i = 0; i < sorted.length; i++) {
+        const u = sorted[i];
+        const v = sorted[(i + 1) % sorted.length];
+        let sx = u.dy * v.dz - u.dz * v.dy;
+        let sy = u.dz * v.dx - u.dx * v.dz;
+        let sz = u.dx * v.dy - u.dy * v.dx;
+        if (sz < 0) {
+          sx = -sx;
+          sy = -sy;
+          sz = -sz;
+        }
+        nx += sx;
+        ny += sy;
+        nz += sz;
+      }
+    }
+
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-6) {
+      nx = 0;
+      ny = 0;
+      nz = 1;
+    } else {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      if (nz < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      if (nz < 0.42) {
+        const horiz = Math.hypot(nx, ny);
+        const keep = Math.sqrt(1 - 0.42 * 0.42) / Math.max(1e-6, horiz);
+        nx *= keep;
+        ny *= keep;
+        nz = 0.42;
+      }
+    }
+
+    const rawZ = cz - ((x - cx) * nx + (y - cy) * ny) / nz;
+    const safeZ = Math.max(cz - 0.35, Math.min(cz + 0.35, rawZ));
+    outPos.set(x, y, safeZ);
+    outNormal.set(nx, ny, nz);
+  }
+
   // 获取用于织网修补的端点真实位置（若已为待重建孤立节点则取基准网面位置 restPosition）
   getRepairEndpointPos(nodeIdx: number, out: { set: (x: number, y: number, z: number) => void }, mainSet?: Uint8Array) {
     if (nodeIdx < 0 || nodeIdx >= this.count) {
@@ -470,37 +598,16 @@ export class Web {
 
   getBrokenSegments() {
     const { visited } = this.getMainConnectedSet();
-    const p = this.position;
-    const r = this.restPosition;
     const broken: number[] = [];
     for (let i = 0; i < this.segments.length; i++) {
       const seg = this.segments[i];
       if (seg.alive) continue;
-      if (this.pinned[seg.a] || this.pinned[seg.b]) continue;
+      // 仅当两端都为外框固定锚点时无需修补；允许修补仅一端为固定锚点的外围放射丝
+      if (this.pinned[seg.a] && this.pinned[seg.b]) continue;
       const inA = visited[seg.a] === 1;
       const inB = visited[seg.b] === 1;
-      if (inA && inB) {
-        // 情形 A：闭合小破口或放宽后的张力回缩破口（两端均在主网上）
-        const d = Math.hypot(
-          p[seg.b * 3] - p[seg.a * 3],
-          p[seg.b * 3 + 1] - p[seg.a * 3 + 1],
-          p[seg.b * 3 + 2] - p[seg.a * 3 + 2]
-        );
-        if (d <= Math.max(seg.rest * 8.0, 1.8)) {
-          broken.push(i);
-        }
-      } else if (inA !== inB) {
-        // 情形 B：大破洞边缘向内逐格重建（一端在主网，另一端为孤立节点或孤立残片节点）
-        const live = inA ? seg.a : seg.b;
-        const iso = inA ? seg.b : seg.a;
-        const d = Math.hypot(
-          r[iso * 3] - p[live * 3],
-          r[iso * 3 + 1] - p[live * 3 + 1],
-          r[iso * 3 + 2] - p[live * 3 + 2]
-        );
-        if (d <= Math.max(seg.rest * 8.0, 1.8)) {
-          broken.push(i);
-        }
+      if (inA || inB) {
+        broken.push(i);
       }
     }
     return broken;
@@ -519,25 +626,41 @@ export class Web {
     if (!seg || seg.alive) return false;
     const { visited } = this.getMainConnectedSet();
 
+    const resetNode = (idx: number) => {
+      const o = idx * 3;
+      this.position[o] = this.restPosition[o];
+      this.position[o + 1] = this.restPosition[o + 1];
+      this.position[o + 2] = this.restPosition[o + 2];
+      this.previous[o] = this.restPosition[o];
+      this.previous[o + 1] = this.restPosition[o + 1];
+      this.previous[o + 2] = this.restPosition[o + 2];
+      // 若直接连接着其它尚未入网的残片邻居，温和拉近防抖飞
+      for (const s of this.around[idx]) {
+        const nSeg = this.segments[s];
+        if (!nSeg.alive) continue;
+        const nb = nSeg.a === idx ? nSeg.b : nSeg.a;
+        if (visited[nb] === 0 && !this.pinned[nb]) {
+          const no = nb * 3;
+          const dist = Math.hypot(
+            this.position[no] - this.restPosition[no],
+            this.position[no + 1] - this.restPosition[no + 1],
+            this.position[no + 2] - this.restPosition[no + 2]
+          );
+          if (dist > 0.25) {
+            this.position[no] += (this.restPosition[no] - this.position[no]) * 0.55;
+            this.position[no + 1] += (this.restPosition[no + 1] - this.position[no + 1]) * 0.55;
+            this.position[no + 2] += (this.restPosition[no + 2] - this.position[no + 2]) * 0.55;
+            this.previous[no] = this.position[no];
+            this.previous[no + 1] = this.position[no + 1];
+            this.previous[no + 2] = this.position[no + 2];
+          }
+        }
+      }
+    };
+
     // 凡尚未接入主网连通域的非固定端点（含孤立点与游离小残片）统一先复位至基准网面 restPosition
-    if (visited[seg.a] === 0 && !this.pinned[seg.a]) {
-      const o = seg.a * 3;
-      this.position[o] = this.restPosition[o];
-      this.position[o + 1] = this.restPosition[o + 1];
-      this.position[o + 2] = this.restPosition[o + 2];
-      this.previous[o] = this.restPosition[o];
-      this.previous[o + 1] = this.restPosition[o + 1];
-      this.previous[o + 2] = this.restPosition[o + 2];
-    }
-    if (visited[seg.b] === 0 && !this.pinned[seg.b]) {
-      const o = seg.b * 3;
-      this.position[o] = this.restPosition[o];
-      this.position[o + 1] = this.restPosition[o + 1];
-      this.position[o + 2] = this.restPosition[o + 2];
-      this.previous[o] = this.restPosition[o];
-      this.previous[o + 1] = this.restPosition[o + 1];
-      this.previous[o + 2] = this.restPosition[o + 2];
-    }
+    if (visited[seg.a] === 0 && !this.pinned[seg.a]) resetNode(seg.a);
+    if (visited[seg.b] === 0 && !this.pinned[seg.b]) resetNode(seg.b);
 
     seg.alive = true;
     seg.fresh = 1;

@@ -6,14 +6,14 @@ import { eco, emitMist, notifyEco, triggerPulse, triggerSlowmo, type PreyItem, t
 import type { Look } from "./versions";
 import type { Web } from "./web";
 
-// 微距级精雕猎物系统：萤火虫 / 月神尾凤蛾 / 宝石独角仙；撞网触发 Bass Drop 音效与慢动作，中心单挂茧「吃一个挂一个」
+// 微距级精雕猎物系统：萤火虫 / 月神尾凤蛾 / 宝石独角仙；撞网触发 Bass Drop 音效与慢动作，邻位换挂「吃旧挂新」，大小随猎物真实变化且贴合网面法向绝不穿帮
 
 const MAX_ACTIVE_PREY = 2;
 
-const PREY_SPECS: Record<PreyKind, { color: string; size: number }> = {
-  firefly: { color: "#b6ff5e", size: 0.044 },
-  moth: { color: "#d8ffe8", size: 0.056 },
-  beetle: { color: "#4af2c8", size: 0.062 }
+const PREY_SPECS: Record<PreyKind, { color: string; size: number; cocoonScale: number }> = {
+  firefly: { color: "#b6ff5e", size: 0.04, cocoonScale: 0.74 },
+  moth: { color: "#d8ffe8", size: 0.058, cocoonScale: 1.08 },
+  beetle: { color: "#4af2c8", size: 0.072, cocoonScale: 1.48 }
 };
 
 function randomPreyKind(): PreyKind {
@@ -575,6 +575,25 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
   const autoTimerRef = useRef(9.5);
   const lastSpawnSigRef = useRef(eco.spawnSignal);
   const lastClearSigRef = useRef(eco.clearStoredSignal);
+  const p3 = useMemo(
+    () => ({
+      surfPos: new THREE.Vector3(),
+      surfNorm: new THREE.Vector3(0, 0, 1),
+      underPos: new THREE.Vector3(),
+      underNorm: new THREE.Vector3(0, 0, 1),
+      worldDown: new THREE.Vector3(0, -1, 0),
+      tangentDown: new THREE.Vector3(0, -1, 0),
+      cocoonCenter: new THREE.Vector3(),
+      localCenter: new THREE.Vector3(),
+      threadTip: new THREE.Vector3(),
+      zAxis: new THREE.Vector3(0, 0, 1),
+      yAxis: new THREE.Vector3(0, 1, 0),
+      qNorm: new THREE.Quaternion(),
+      qThread: new THREE.Quaternion(),
+      eul: new THREE.Euler()
+    }),
+    []
+  );
 
   const removeVisual = (id: number) => {
     const vis = visualsRef.current.get(id);
@@ -829,7 +848,7 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
       }
 
       if (vis) {
-        vis.group.position.copy(item.position);
+        const spec = PREY_SPECS[item.kind];
         const damp = item.phase === "wrapping" ? Math.max(0.08, 1 - item.wrap) : item.phase === "stored" ? 0 : 1;
         const flap = Math.sin(item.wingPhase) * (item.kind === "moth" ? 0.72 : 0.85) * damp;
         vis.foreLeft.rotation.y = item.kind === "moth" ? flap : Math.PI + flap;
@@ -846,30 +865,85 @@ export function PreyManager({ web, look, active }: { web: Web; look: Look; activ
           vis.haloMat.opacity = 0.16 * (1 - item.wrap);
         }
 
+        const onWebPhase = item.phase === "trapped" || item.phase === "wrapping" || item.phase === "stored";
+        if (onWebPhase) {
+          web.sampleSurface(nx, ny, p3.surfPos, p3.surfNorm, item.node);
+        } else {
+          p3.surfPos.copy(item.position);
+          p3.surfNorm.set(0, 0, 1);
+        }
+
         if (item.phase === "approaching") {
+          vis.group.position.copy(item.position);
           vis.group.rotation.set(0.35, 0, Math.sin(item.age * 4) * 0.18);
+          vis.insect.position.set(0, 0, 0);
+          vis.insect.rotation.set(0, 0, 0);
         } else if (item.phase === "trapped") {
-          vis.group.rotation.set(Math.sin(item.age * 24) * 0.18, Math.cos(item.age * 18) * 0.18, Math.sin(item.age * 4) * 0.42);
-        } else if (item.phase === "stored") {
-          const chew = item.eatProgress > 0 ? Math.sin(item.age * 35) * 0.06 : 0;
-          vis.group.rotation.set(Math.sin(web.time * 1.8 + item.id) * 0.08 + chew, 0, Math.cos(web.time * 1.4 + item.id) * 0.1);
+          // 紧贴网面前侧表面并朝向实时网面法线，避免任何猎物陷入网后方穿模
+          vis.group.position.copy(p3.surfPos).addScaledVector(p3.surfNorm, item.size * 0.45);
+          p3.qNorm.setFromUnitVectors(p3.zAxis, p3.surfNorm);
+          p3.eul.set(Math.sin(item.age * 24) * 0.18, Math.cos(item.age * 18) * 0.18, Math.sin(item.age * 4) * 0.42);
+          vis.group.quaternion.copy(p3.qNorm).multiply(p3.qThread.setFromEuler(p3.eul));
+          vis.insect.position.set(0, 0, 0);
+          vis.insect.rotation.set(0, 0, 0);
+        } else {
+          // wrapping / carrying / stored：由组原点锚定网面节点，保证丝茧永远悬垂于网面前侧
+          vis.group.position.copy(item.phase === "carrying" ? item.position : p3.surfPos);
+          vis.group.rotation.set(0, 0, 0);
         }
 
         if (item.wrap > 0.01) {
           vis.cocoon.visible = true;
-          vis.hangThread.visible = item.phase !== "carrying";
           const eatShrink = item.eatProgress > 0 ? Math.max(0.16, 1 - item.eatProgress * 0.84) : 1;
-          const cw = item.size * (0.45 + item.wrap * 0.72) * eatShrink;
-          const hangLen = item.phase === "stored" ? item.size * 0.68 : item.size * 0.2;
+          const cw = item.size * spec.cocoonScale * (0.45 + item.wrap * 0.72) * eatShrink;
           vis.cocoon.scale.setScalar(1);
-          vis.cocoonBody.scale.set(cw * 0.68, cw * 0.88, cw * 0.68);
-          vis.cocoonBody.position.set(0, -hangLen - cw * 0.88, 0);
-          vis.hangThread.position.set(0, -hangLen, 0);
-          vis.hangThread.scale.set(1, hangLen, 1);
+          vis.cocoonBody.scale.set(cw * 0.68, cw * 0.92, cw * 0.68);
 
-          if (item.phase === "wrapping") {
-            vis.cocoonBody.rotation.y += dt * 3.8;
+          if (item.phase === "carrying") {
+            vis.hangThread.visible = false;
+            vis.cocoonBody.position.set(0, -cw * 0.45, cw * 0.65);
+          } else {
+            vis.hangThread.visible = true;
+            // 计算网面切向正下方，使茧体随风迎向网面前侧且远低于挂点，不被身后蛛丝割穿
+            p3.tangentDown.copy(p3.worldDown).addScaledVector(p3.surfNorm, -p3.worldDown.dot(p3.surfNorm));
+            if (p3.tangentDown.lengthSq() > 1e-5) p3.tangentDown.normalize();
+            else p3.tangentDown.set(0, -1, 0);
+
+            const hangLen = item.phase === "stored" ? item.size * spec.cocoonScale * 0.72 : item.size * 0.18;
+            const sway = item.phase === "stored" ? Math.sin(web.time * 1.8 + item.id) * 0.014 : 0;
+            const chew = item.eatProgress > 0 ? Math.sin(item.age * 35) * 0.004 : 0;
+
+            p3.cocoonCenter
+              .copy(p3.surfPos)
+              .addScaledVector(p3.tangentDown, hangLen + cw * 0.92)
+              .addScaledVector(p3.surfNorm, cw * 0.94 + 0.014);
+            p3.cocoonCenter.x += sway + chew;
+
+            // 二次检测茧体正后方的真实动态网面 Z 高度，彻底消除风吹大变形下的穿网
+            web.sampleSurface(p3.cocoonCenter.x, p3.cocoonCenter.y, p3.underPos, p3.underNorm, item.node);
+            const minSafeZ = p3.underPos.z + cw * 0.94 + 0.016;
+            if (p3.cocoonCenter.z < minSafeZ) p3.cocoonCenter.z = minSafeZ;
+
+            p3.localCenter.copy(p3.cocoonCenter).sub(p3.surfPos);
+            vis.cocoonBody.position.copy(p3.localCenter);
+            vis.cocoonBody.rotation.set(
+              item.phase === "stored" ? Math.sin(web.time * 1.6 + item.id) * 0.05 : 0,
+              item.phase === "wrapping" ? vis.cocoonBody.rotation.y + dt * 3.8 : 0,
+              sway * 1.5
+            );
+
+            // 悬垂丝精准连接节点原点 (0,0,0) 与茧体顶端
+            p3.threadTip.copy(p3.localCenter);
+            p3.threadTip.y += cw * 1.24;
+            const tLen = Math.max(1e-4, p3.threadTip.length());
+            p3.qThread.setFromUnitVectors(p3.yAxis, p3.threadTip.clone().divideScalar(tLen));
+            vis.hangThread.position.set(0, 0, 0);
+            vis.hangThread.quaternion.copy(p3.qThread);
+            vis.hangThread.scale.set(1, tLen, 1);
+
+            vis.insect.position.copy(p3.localCenter);
           }
+
           const insectRemain = Math.max(0.01, 1 - item.wrap * 0.88);
           vis.insect.scale.setScalar(insectRemain);
           if (item.wrap >= 0.99) vis.insect.visible = false;

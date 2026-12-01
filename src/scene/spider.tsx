@@ -1,11 +1,11 @@
 import { useFrame } from "@react-three/fiber";
 import { useMemo } from "react";
 import * as THREE from "three/webgpu";
-import { Fn, cameraPosition, color, cos, dot, float, max, mix, mx_fractal_noise_float, normalWorld, normalize, positionLocal, positionWorld, pow, sin, smoothstep, time, vec3 } from "three/tsl";
+import { Fn, cameraPosition, color, cos, dot, float, max, mix, mx_fractal_noise_float, normalWorld, normalize, positionLocal, positionWorld, pow, sin, smoothstep, time, uniform, vec3 } from "three/tsl";
 import { sound } from "../audio/sound";
 import { useDispose } from "./dispose";
 import { sky } from "./backdrop";
-import { eco, notifyEco, pulseUniforms, triggerPulse } from "./eco";
+import { EVO_STAGES, eco, getEvolutionState, notifyEco, pulseUniforms, triggerPulse } from "./eco";
 import type { Look, SpiderSpecies } from "./versions";
 import type { Web } from "./web";
 
@@ -71,6 +71,8 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     const x = positionLocal.x.abs() as any;
     const y = positionLocal.y as any;
     const z = positionLocal.z as any;
+    const evoGlow = uniform(EVO_STAGES[0].glow);
+    const evoAccent = color(species === "jewel" ? "#ff77c4" : species === "tiger" ? "#ffe46b" : "#3df2ca");
 
     const shell = new THREE.MeshStandardNodeMaterial({
       roughness: species === "tiger" ? 0.52 : 0.34,
@@ -92,10 +94,18 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       metalness: 0.28
     });
 
+    // 进化皇冠脊线与流光角棘专用材质
+    const crownMat = new THREE.MeshStandardNodeMaterial({
+      roughness: 0.24,
+      metalness: 0.62
+    });
+    crownMat.colorNode = mix(color("#18151d"), evoAccent, float(0.45)) as any;
+    crownMat.emissiveNode = evoAccent.mul(evoGlow.mul(0.55).add(pulseUniforms.alertGlow.mul(0.4))) as any;
+
     if (species === "jewel") {
       const shellCol = mix(color("#1b0f1b"), color("#4e223d"), grain.mul(0.5).add(0.5)) as any;
       shell.colorNode = shellCol;
-      shell.emissiveNode = fuzz(shellCol, 0.6);
+      shell.emissiveNode = fuzz(shellCol, 0.6).add(evoAccent.mul(evoGlow.mul(0.18))) as any;
 
       const spot1 = smoothstep(0.18, 0.08, x.sub(0.38).pow(2).add(y.sub(0.15).pow(2)).sqrt()) as any;
       const spot2 = smoothstep(0.15, 0.06, x.sub(0.22).pow(2).add(y.add(0.28).pow(2)).sqrt()) as any;
@@ -110,7 +120,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const phase = dot(N, V).abs().mul(2.8).add(time.mul(0.18)) as any;
         const irid = vec3(cos(phase.mul(6.28)), cos(phase.mul(6.28).add(2.09)), cos(phase.mul(6.28).add(4.19))).mul(0.5).add(0.5) as any;
         const glow = dots.mul(topMask).mul(color("#ff74b8")).mul(0.55) as any;
-        return irid.mul(fres).mul(0.75).add(glow).add(color("#ff88c2").mul(pulseUniforms.alertGlow).mul(0.35));
+        return irid.mul(fres).mul(float(0.68).add(evoGlow.mul(0.42))).add(glow).add(color("#ff88c2").mul(pulseUniforms.alertGlow).mul(0.35));
       })() as any;
 
       const band = positionLocal.y.sub(0.5).abs().mul(2).oneMinus() as any;
@@ -123,7 +133,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     } else if (species === "tiger") {
       const shellCol = mix(color("#cfd6db"), color("#f5f7f9"), grain.mul(0.4).add(0.6)) as any;
       shell.colorNode = shellCol;
-      shell.emissiveNode = fuzz(shellCol, 0.55);
+      shell.emissiveNode = fuzz(shellCol, 0.55).add(evoAccent.mul(evoGlow.mul(0.14))) as any;
 
       const stripeWave = sin(y.mul(19).add(x.mul(3.2).cos().mul(0.55))) as any;
       const darkBand = smoothstep(-0.15, 0.25, stripeWave) as any;
@@ -138,7 +148,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       belly.colorNode = backCol;
       belly.emissiveNode = Fn(() => {
         const baseGlow = fuzz(backCol, 0.48) as any;
-        return baseGlow.add(color("#ffe066").mul(pulseUniforms.alertGlow).mul(0.2));
+        return baseGlow.add(color("#ffe066").mul(pulseUniforms.alertGlow.mul(0.2).add(evoGlow.mul(0.12))));
       })() as any;
 
       const band = positionLocal.y.sub(0.5).abs().mul(2).oneMinus() as any;
@@ -151,7 +161,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     } else {
       const shellCol = mix(color("#0c332d"), color("#1b7365"), grain.mul(0.5).add(0.5)) as any;
       shell.colorNode = shellCol;
-      shell.emissiveNode = fuzz(shellCol, 0.58);
+      shell.emissiveNode = fuzz(shellCol, 0.58).add(evoAccent.mul(evoGlow.mul(0.18))) as any;
 
       const distCenter = x.mul(1.15).pow(2).add(y.sub(0.05).pow(2)).sqrt() as any;
       const eyeRing1 = smoothstep(0.22, 0.14, distCenter) as any;
@@ -171,7 +181,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const fres = pow(dot(N, V).abs().oneMinus(), 2.3) as any;
         const phase = dot(N, V).abs().mul(3.2).add(time.mul(0.14)) as any;
         const irid = vec3(cos(phase.mul(6.28)), cos(phase.mul(6.28).add(2.09)), cos(phase.mul(6.28).add(4.19))).mul(0.5).add(0.5) as any;
-        return irid.mul(fres.mul(0.42).add(0.1)).mul(topMask).add(color("#ff52d9").mul(pulseUniforms.alertGlow).mul(0.24));
+        return irid.mul(fres.mul(float(0.4).add(evoGlow.mul(0.32))).add(0.1)).mul(topMask).add(color("#ff52d9").mul(pulseUniforms.alertGlow).mul(0.24));
       })() as any;
 
       const band = positionLocal.y.sub(0.5).abs().mul(2).oneMinus() as any;
@@ -185,15 +195,25 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
     const group = new THREE.Group();
     const geometries: THREE.BufferGeometry[] = [];
-    const add = (geometry: THREE.BufferGeometry, material: THREE.Material, at: [number, number, number], scale: [number, number, number], tiltX = 0, tiltZ = 0) => {
+    const addTo = (
+      parent: THREE.Object3D,
+      geometry: THREE.BufferGeometry,
+      material: THREE.Material,
+      at: [number, number, number],
+      scale: [number, number, number],
+      tiltX = 0,
+      tiltZ = 0
+    ) => {
       geometries.push(geometry);
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set(...at);
       mesh.scale.set(...scale);
       mesh.rotation.set(tiltX, 0, tiltZ);
-      group.add(mesh);
+      parent.add(mesh);
       return mesh;
     };
+    const add = (geometry: THREE.BufferGeometry, material: THREE.Material, at: [number, number, number], scale: [number, number, number], tiltX = 0, tiltZ = 0) =>
+      addTo(group, geometry, material, at, scale, tiltX, tiltZ);
 
     const b = body;
     // 头胸部背甲：加入浅中窝与隆起眼区弧度
@@ -315,15 +335,61 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
     geometries.push(tube, knob, spike, beamGeo);
 
+    // 五阶进化外观装饰子组（II ~ V 阶逐步显现），直接随主组与 abdomen 缩放变化
+    const evoTier2 = new THREE.Group();
+    const evoTier3 = new THREE.Group();
+    const evoTier4 = new THREE.Group();
+    const evoTier5 = new THREE.Group();
+    const crestGeo = new THREE.ConeGeometry(1, 3.2, 8);
+    const ridgeGeo = new THREE.SphereGeometry(1, 14, 10);
+    geometries.push(crestGeo, ridgeGeo);
+
+    // 2 阶（蜕皮 II）：头胸流线脊棱 + 腹部肩甲微隆
+    for (const s of [-1, 1]) {
+      addTo(evoTier2, ridgeGeo, shell, [s * b * 0.14, b * 0.18, b * 0.14], [b * 0.045, b * 0.17, b * 0.045], 0.12, s * 0.18);
+      addTo(evoTier2, ridgeGeo, belly, [s * b * 0.19, -b * 0.1, b * 0.19], [b * 0.095, b * 0.11, b * 0.06], 0.25, -s * 0.32);
+    }
+    // 3 阶（猎手 III）：背甲猎手双侧棘 + 加长锋锐螯角
+    for (const s of [-1, 1]) {
+      addTo(evoTier3, crestGeo, shell, [s * b * 0.2, b * 0.08, b * 0.13], [b * 0.028, b * 0.046, b * 0.028], -0.42, -s * 0.95);
+      addTo(evoTier3, crestGeo, crownMat, [s * b * 0.08, b * 0.44, b * 0.09], [b * 0.018, b * 0.038, b * 0.018], 0.48, -s * 0.28);
+    }
+    // 4 阶（领主 IV）：腹部两侧琉璃领主 4 对护刺 + 眼区星芒护棱
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < 4; k++) {
+        const ay = -b * (0.14 + k * 0.12);
+        const ax = b * (0.28 - k * 0.028) * (species === "jewel" ? 1.15 : species === "tiger" ? 0.88 : 1.0);
+        addTo(evoTier4, crestGeo, crownMat, [s * ax, ay, b * 0.15], [b * 0.022, b * (0.044 - k * 0.004), b * 0.022], -0.18 - k * 0.14, -s * 1.18);
+      }
+      addTo(evoTier4, ridgeGeo, crownMat, [s * b * 0.068, b * 0.34, b * 0.17], [b * 0.026, b * 0.06, b * 0.02], 0.22, s * 0.25);
+    }
+    // 5 阶（完整体 V）：背部鎏金流光王冠脊线 + 尾端对称扇形角冠羽棘
+    addTo(evoTier5, ridgeGeo, crownMat, [0, b * 0.16, b * 0.195], [b * 0.048, b * 0.22, b * 0.036], 0.08, 0);
+    addTo(evoTier5, crestGeo, crownMat, [0, -b * 0.06, b * 0.29], [b * 0.032, b * 0.065, b * 0.032], -0.58, 0);
+    for (const s of [-1, 1]) {
+      addTo(evoTier5, crestGeo, crownMat, [s * b * 0.12, spinY + b * 0.04, b * 0.2], [b * 0.028, b * 0.068, b * 0.028], -1.05, -s * 0.62);
+      addTo(evoTier5, crestGeo, crownMat, [s * b * 0.2, spinY + b * 0.12, b * 0.21], [b * 0.024, b * 0.058, b * 0.024], -0.82, -s * 0.96);
+    }
+    evoTier2.visible = false;
+    evoTier3.visible = false;
+    evoTier4.visible = false;
+    evoTier5.visible = false;
+    group.add(evoTier2, evoTier3, evoTier4, evoTier5);
+
     return {
       group,
       abdomen,
+      evoTier2,
+      evoTier3,
+      evoTier4,
+      evoTier5,
+      evoGlow,
       segments,
       joints,
       spines,
       silkBeam,
       beamMat,
-      materials: [shell, belly, limb, eye, beamMat],
+      materials: [shell, belly, limb, eye, crownMat, beamMat],
       geometries
     };
   }, [species, body]);
@@ -362,6 +428,11 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       weaveFrom: new THREE.Vector3(),
       weaveTo: new THREE.Vector3(),
       lastPeelSound: 0,
+      surfNormal: new THREE.Vector3(0, 0, 1),
+      curScale: EVO_STAGES[0].scale as number,
+      lastEvoStage: 1,
+      evolveBurst: 0,
+      digestPulse: 0,
       legs: Array.from({ length: 8 }, (_, i): Leg => {
         const side = i < 4 ? -1 : 1;
         const k = i % 4;
@@ -398,6 +469,10 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       safeFoot: new THREE.Vector3(),
       spinneret: new THREE.Vector3(),
       beamEnd: new THREE.Vector3(),
+      surfPos: new THREE.Vector3(),
+      surfNorm: new THREE.Vector3(0, 0, 1),
+      fwd: new THREE.Vector3(0, -1, 0),
+      jointRel: new THREE.Vector3(),
       joints: Array.from({ length: 7 }, () => new THREE.Vector3()),
       basis: new THREE.Matrix4(),
       invBasis: new THREE.Matrix4(),
@@ -432,9 +507,10 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
         const relX = px - state.at.x;
         const relY = py - state.at.y;
-        if (relX * relX + relY * relY < (body * 0.54) ** 2) continue;
+        const curBody = body * state.curScale;
+        if (relX * relX + relY * relY < (curBody * 0.54) ** 2) continue;
         const localSide = (relX * rx + relY * ry) * leg.side;
-        if (localSide < body * minSide) continue;
+        if (localSide < curBody * minSide) continue;
         const localFwd = relX * hx + relY * hy;
         const ang = Math.atan2(localSide, localFwd);
         if (Math.abs(ang - AIM[leg.k]) > angleTol) continue;
@@ -462,7 +538,34 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     const delta = realDt * eco.timeScale;
     const s = state;
     s.time += delta;
-    const { a, b, d, right, up, want, hip, across, safeFoot, joints, basis, q, m, spinneret, beamEnd } = s3;
+    const { a, b, d, right, up, want, hip, across, safeFoot, joints, basis, q, m, spinneret, beamEnd, surfPos, surfNorm, fwd, jointRel } = s3;
+
+    // 进化成长状态追踪：每吃 3 只升一阶，最高 5 阶完整体
+    const evo = getEvolutionState(eco.eatenCount);
+    if (eco.eatenCount === 0 && s.lastEvoStage > 1) {
+      s.lastEvoStage = 1;
+      s.curScale = evo.scale;
+      s.evolveBurst = 0;
+      s.digestPulse = 0;
+    } else if (evo.stage > s.lastEvoStage) {
+      s.lastEvoStage = evo.stage;
+      s.evolveBurst = 1;
+      triggerPulse(s.at.x, s.at.y, s.at.z, "#ffe066", 1.35, 2.3);
+      triggerPulse(s.at.x, s.at.y, s.at.z, "#ff52d9", 1.05, 1.85);
+      sound.playChime(0.3, 1.08, s.at.x * 0.4);
+      sound.playChime(0.26, 1.48, s.at.x * 0.4);
+    }
+    s.curScale += (evo.scale - s.curScale) * (1 - Math.exp(-realDt * 3.5));
+    s.evolveBurst = Math.max(0, s.evolveBurst - realDt * 0.48);
+    s.digestPulse = Math.max(0, s.digestPulse - realDt * 0.65);
+    parts.evoGlow.value += (evo.glow + s.evolveBurst * 0.9 - parts.evoGlow.value) * (1 - Math.exp(-realDt * 6));
+    parts.evoTier2.visible = evo.stage >= 2;
+    parts.evoTier3.visible = evo.stage >= 3;
+    parts.evoTier4.visible = evo.stage >= 4;
+    parts.evoTier5.visible = evo.stage >= 5;
+
+    const effBody = body * s.curScale;
+    const effLegLength = legLength * s.curScale;
 
     const turn = (toward: number, rate: number) => {
       const by = Math.atan2(Math.sin(toward - s.yaw), Math.cos(toward - s.yaw));
@@ -517,7 +620,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           [seg.b, seg.a]
         ];
         for (const [startNode, endNode] of anchors) {
-          if (!web.isNodeOnWeb(startNode, visited) || web.path(fromNode, startNode).length < 1) continue;
+          if (web.pinned[startNode] || !web.isNodeOnWeb(startNode, visited) || web.path(fromNode, startNode).length < 1) continue;
           const ax = web.position[startNode * 3];
           const ay = web.position[startNode * 3 + 1];
           const dA = Math.hypot(ax - s.at.x, ay - s.at.y) - (startNode === fromNode ? 0.25 : 0);
@@ -683,7 +786,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
         node(lockedPrey.node, want);
         const orbitAng = s.wrapTimer * 1.45;
-        const orbitR = body * 0.16;
+        const orbitR = effBody * 0.16;
         want.x += Math.cos(orbitAng) * orbitR;
         want.y += Math.sin(orbitAng) * orbitR;
         moveToward(want, topSpeed * 1.1);
@@ -696,7 +799,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           sound.playSilk(0.14, 1.0 + Math.random() * 0.25, s.at.x * 0.4);
         }
 
-        spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
+        spinneret.set(0, -effBody * 0.65, effBody * 0.07).applyMatrix4(basis);
         beamEnd.copy(lockedPrey.position);
         parts.silkBeam.visible = true;
         parts.beamMat.color.set(look.silk);
@@ -745,7 +848,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       }
     } else if (s.aiMode === "returning") {
       if (lockedPrey) {
-        lockedPrey.position.copy(s.at).addScaledVector(s.heading, body * 0.44).addScaledVector(up, body * 0.08);
+        lockedPrey.position.copy(s.at).addScaledVector(fwd, effBody * 0.46).addScaledVector(up, effBody * 0.14);
       }
     } else if (s.aiMode === "eating") {
       // 正在进食旧丝茧（2.8 秒后消化移除，然后继续捕猎或织网）
@@ -760,8 +863,8 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         node(eatTarget.node, want);
         const faceEat = Math.atan2(want.y - s.at.y, want.x - s.at.x);
         turn(faceEat, 7.5);
-        want.x -= Math.cos(faceEat) * body * 0.28;
-        want.y -= Math.sin(faceEat) * body * 0.28;
+        want.x -= Math.cos(faceEat) * effBody * 0.28;
+        want.y -= Math.sin(faceEat) * effBody * 0.28;
         moveToward(want, topSpeed * 0.9);
 
         if (s.time - s.lastEatSound > 0.55) {
@@ -772,6 +875,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
           eatTarget.phase = "consumed";
           eatTarget.age = 0;
           eco.eatenCount += 1;
+          s.digestPulse = 1;
           s.eatTargetId = -1;
           s.aiMode = "idle";
           s.idleSince = s.time - 1.5;
@@ -795,7 +899,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         d.subVectors(want, s.at).setZ(0);
         if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 10);
         const leftDist = moveToward(want, topSpeed * 1.55);
-        spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
+        spinneret.set(0, -effBody * 0.65, effBody * 0.07).applyMatrix4(basis);
         beamEnd.copy(want);
         parts.silkBeam.visible = true;
         parts.beamMat.color.set(look.silk);
@@ -826,8 +930,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         web.getRepairEndpointPos(seg.b, s.weaveTo, mainSet);
         const onMainA = web.isNodeOnWeb(seg.a, mainSet);
         const onMainB = web.isNodeOnWeb(seg.b, mainSet);
-        const rawSpan = s.weaveFrom.distanceTo(s.weaveTo);
-        if ((!onMainA && !onMainB) || rawSpan > Math.max(seg.rest * 9.0, 2.2)) {
+        if (!onMainA && !onMainB) {
           const safe = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
           s.aiMode = "idle";
           s.repairSeg = -1;
@@ -838,23 +941,23 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
             s.u = 0;
           }
         } else {
-          // 连续限速爬向另一端 s.weaveTo，并累计织补耗时兜底，绝不因风摆距差原地卡死
+          // 连续限速爬向另一端 s.weaveTo 并解除距离拒绝，保证所有外围/大洞断丝全部修净至 0
           s.weaveProgress += delta;
-          const leftDist = moveToward(s.weaveTo, topSpeed * 1.25);
+          const leftDist = moveToward(s.weaveTo, topSpeed * 1.35);
           d.subVectors(s.weaveTo, s.at).setZ(0);
           if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 11);
 
-          spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
+          spinneret.set(0, -effBody * 0.65, effBody * 0.07).applyMatrix4(basis);
           beamEnd.copy(s.weaveFrom);
           parts.silkBeam.visible = true;
           parts.beamMat.color.set(look.pulseColor);
 
-          if (leftDist <= 0.026 || s.weaveProgress >= 3.2) {
+          if (leftDist <= 0.026 || s.weaveProgress >= 2.6) {
             web.repairSegment(s.repairSeg);
             eco.repaired += 1;
             triggerPulse(s.weaveTo.x, s.weaveTo.y, s.weaveTo.z, look.pulseColor, 0.75, 1.8);
             sound.playChime(0.22, 1.2 + Math.random() * 0.25, s.weaveTo.x * 0.4);
-            const settleNode = web.isNodeOnWeb(seg.b) ? seg.b : seg.a;
+            const settleNode = web.isNodeOnWeb(seg.b) && !web.pinned[seg.b] ? seg.b : seg.a;
             s.route = [settleNode];
             s.leg = 0;
             s.u = 0;
@@ -1027,17 +1130,58 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       }
     }
 
-    up.copy(s3.z);
-    right.crossVectors(s.heading, up).normalize();
+    // 大风中实时贴合当前动态网面的高度与法线姿态，彻底消除蜘蛛穿网
+    web.sampleSurface(s.at.x, s.at.y, surfPos, surfNorm, curNode);
+    if (s.aiMode !== "relocating") {
+      s.at.z += (surfPos.z - s.at.z) * (1 - Math.exp(-realDt * 28));
+      if (s.at.z < surfPos.z) s.at.z = surfPos.z;
+    }
+    s.surfNormal.lerp(surfNorm, 1 - Math.exp(-realDt * 14)).normalize();
+
+    up.copy(s.surfNormal);
+    fwd.copy(s.heading).addScaledVector(up, -s.heading.dot(up));
+    if (fwd.lengthSq() < 1e-6) fwd.set(0, -1, 0);
+    else fwd.normalize();
+    right.crossVectors(fwd, up).normalize();
+
     const lifted = s.legs.filter((leg) => leg.swing >= 0).length;
     s.dip += (lifted / 4 - s.dip) * (1 - Math.exp(-delta * 25));
-    const lift = body * (0.34 - Math.min(1, s.speed / topSpeed) * 0.08 - s.dip * 0.035);
-    basis.makeBasis(right, s.heading, up);
-    basis.setPosition(s.at.x, s.at.y, s.at.z + lift);
+    const lift = effBody * (0.42 - Math.min(1, s.speed / topSpeed) * 0.06 - s.dip * 0.03);
+    basis.makeBasis(right, fwd, up);
+    basis.setPosition(s.at.x + up.x * lift, s.at.y + up.y * lift, s.at.z + up.z * lift);
     parts.group.matrixAutoUpdate = false;
-    parts.group.matrix.copy(basis);
+    parts.group.matrix.copy(basis).scale(s3.s.setScalar(s.curScale));
     parts.group.matrixWorldNeedsUpdate = true;
+
+    // 进食腹部吞咽蠕动收缩动效 + 消化余波 + 进化蜕变舒展波
     parts.abdomen.rotation.x = Math.sin(s.time * 1.3) * 0.035;
+    let abSx = 1 + Math.sin(s.time * 1.8) * 0.025;
+    let abSy = 1;
+    let abSz = 1 + Math.cos(s.time * 1.8) * 0.025;
+    if (s.aiMode === "eating") {
+      const eatRatio = Math.min(1, s.eatTimer / 2.8);
+      const gulp = Math.sin(s.eatTimer * 14);
+      abSx += 0.14 * gulp + eatRatio * 0.14;
+      abSy += -0.1 * gulp + eatRatio * 0.08;
+      abSz += 0.16 * gulp + eatRatio * 0.16;
+    }
+    if (s.digestPulse > 0) {
+      const dWave = Math.sin(s.digestPulse * Math.PI * 3.5) * s.digestPulse;
+      abSx += dWave * 0.11;
+      abSy -= dWave * 0.08;
+      abSz += dWave * 0.14;
+    }
+    if (s.evolveBurst > 0) {
+      const bWave = Math.sin(s.evolveBurst * Math.PI * 2.5) * 0.22 * s.evolveBurst;
+      abSx += bWave;
+      abSy += bWave * 0.7;
+      abSz += bWave * 1.1;
+    }
+    parts.abdomen.scale.set(
+      (species === "jewel" ? 0.36 : species === "tiger" ? 0.27 : 0.34) * body * abSx,
+      (species === "jewel" ? 0.3 : species === "tiger" ? 0.43 : 0.38) * body * abSy,
+      (species === "jewel" ? 0.22 : species === "tiger" ? 0.22 : 0.26) * body * abSz
+    );
 
     if (parts.silkBeam.visible) {
       d.subVectors(beamEnd, spinneret);
@@ -1064,13 +1208,13 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       slot++;
     };
 
-    // 身体碰撞保护椭球参数（头胸 + 品种差异化腹部），防止任何腿关节或骨骼穿入蜘蛛体腔
+    // 身体碰撞保护椭球参数（随当前进化缩放 effBody 等比放缩），防止任何腿关节穿入体腔
     s3.invBasis.copy(basis).invert();
-    const abCenterY = species === "tiger" ? -body * 0.36 : -body * 0.28;
-    const abCenterZ = species === "tiger" ? body * 0.11 : body * 0.12;
-    const abHalfX = (species === "jewel" ? 0.56 : species === "tiger" ? 0.33 : 0.43) * body;
-    const abHalfY = (species === "jewel" ? 0.32 : species === "tiger" ? 0.54 : 0.42) * body;
-    const abHalfZ = (species === "jewel" ? 0.24 : species === "tiger" ? 0.24 : 0.28) * body;
+    const abCenterY = species === "tiger" ? -effBody * 0.36 : -effBody * 0.28;
+    const abCenterZ = species === "tiger" ? effBody * 0.11 : effBody * 0.12;
+    const abHalfX = (species === "jewel" ? 0.56 : species === "tiger" ? 0.33 : 0.43) * effBody;
+    const abHalfY = (species === "jewel" ? 0.32 : species === "tiger" ? 0.54 : 0.42) * effBody;
+    const abHalfZ = (species === "jewel" ? 0.24 : species === "tiger" ? 0.24 : 0.28) * effBody;
     const pushJointOutOfBody = (worldPt: THREE.Vector3, legSide: number) => {
       const l = s3.localJ.copy(worldPt).applyMatrix4(s3.invBasis);
       let pushed = false;
@@ -1084,7 +1228,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const len = Math.max(1e-4, Math.sqrt(ed2));
         const sc = 1.07 / len;
         l.x = (Math.abs(l.x) < 1e-4 ? legSide * abHalfX * 0.2 : l.x) * sc;
-        if (l.x * legSide < abHalfX * 0.45 && l.y < -body * 0.05) {
+        if (l.x * legSide < abHalfX * 0.45 && l.y < -effBody * 0.05) {
           l.x = legSide * abHalfX * 1.06;
         }
         l.y = abCenterY + (l.y - abCenterY) * sc;
@@ -1093,16 +1237,16 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       }
 
       // 2. 头胸椭球推出
-      const cnx = l.x / (body * 0.24);
-      const cny = (l.y - body * 0.18) / (body * 0.29);
-      const cnz = (l.z - body * 0.06) / (body * 0.18);
+      const cnx = l.x / (effBody * 0.24);
+      const cny = (l.y - effBody * 0.18) / (effBody * 0.29);
+      const cnz = (l.z - effBody * 0.06) / (effBody * 0.18);
       const cd2 = cnx * cnx + cny * cny + cnz * cnz;
       if (cd2 < 1.0) {
         const len = Math.max(1e-4, Math.sqrt(cd2));
         const sc = 1.06 / len;
-        l.x = (Math.abs(l.x) < 1e-4 ? legSide * body * 0.12 : l.x) * sc;
-        l.y = body * 0.18 + (l.y - body * 0.18) * sc;
-        l.z = body * 0.06 + (l.z - body * 0.06) * sc;
+        l.x = (Math.abs(l.x) < 1e-4 ? legSide * effBody * 0.12 : l.x) * sc;
+        l.y = effBody * 0.18 + (l.y - effBody * 0.18) * sc;
+        l.z = effBody * 0.06 + (l.z - effBody * 0.06) * sc;
         pushed = true;
       }
 
@@ -1110,14 +1254,14 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     };
 
     s.legs.forEach((leg) => {
-      const length = legLength * LENGTH[leg.k];
+      const length = effLegLength * LENGTH[leg.k];
       const angle = AIM[leg.k] + (s.speed > 0.05 ? 0 : Math.sin(s.time * 0.7 + leg.k) * 0.03);
-      hip.set(leg.side * body * 0.2, body * (0.25 - leg.k * 0.05), body * 0.055).applyMatrix4(basis);
+      hip.set(leg.side * effBody * 0.2, effBody * (0.25 - leg.k * 0.05), effBody * 0.055).applyMatrix4(basis);
 
       const reach = length * SPAN[leg.k];
       want
         .copy(s.at)
-        .addScaledVector(s.heading, Math.cos(angle) * reach)
+        .addScaledVector(fwd, Math.cos(angle) * reach)
         .addScaledVector(right, Math.sin(angle) * reach * leg.side);
 
       if (!s.started) {
@@ -1145,9 +1289,9 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
         const relX = leg.foot.x - s.at.x;
         const relY = leg.foot.y - s.at.y;
         const localSide = (relX * right.x + relY * right.y) * leg.side;
-        const localFwd = relX * s.heading.x + relY * s.heading.y;
+        const localFwd = relX * fwd.x + relY * fwd.y;
         const curAng = Math.atan2(localSide, localFwd);
-        const crossed = localSide < body * 0.22 || Math.hypot(relX, relY) < body * 0.45 || Math.abs(curAng - AIM[leg.k]) > 0.88;
+        const crossed = localSide < effBody * 0.22 || Math.hypot(relX, relY) < effBody * 0.45 || Math.abs(curAng - AIM[leg.k]) > 0.88;
 
         const urgent = strained || crossed;
         const ahead = s.legs.find((o) => o.side === leg.side && o.k === leg.k - 1);
@@ -1155,7 +1299,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
 
         if (due && (urgent || (swinging[1 - leg.set] === 0 && !(ahead && ahead.swing >= 0 && ahead.swing < 0.5)))) {
           const swingFor = urgent ? 0.065 : s.speed > 0.05 ? Math.max(0.045, 0.11 - s.speed * 0.06) : 0.14;
-          d.copy(want).addScaledVector(s.heading, s.speed * swingFor);
+          d.copy(want).addScaledVector(fwd, s.speed * swingFor);
           let target = grip(d, length * 0.38, leg, leg.node);
           if (target < 0) target = grip(d, length * 0.72, leg, leg.node);
           leg.toNode = target;
@@ -1172,7 +1316,7 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       const fxRel = safeFoot.x - s.at.x;
       const fyRel = safeFoot.y - s.at.y;
       const fSide = (fxRel * right.x + fyRel * right.y) * leg.side;
-      const minOutSide = leg.k >= 2 ? Math.max(body * 0.34, abHalfX + body * 0.12) : body * 0.34;
+      const minOutSide = leg.k >= 2 ? Math.max(effBody * 0.34, abHalfX + effBody * 0.12) : effBody * 0.34;
       if (fSide < minOutSide) {
         safeFoot.addScaledVector(right, (minOutSide - fSide) * leg.side);
       }
@@ -1223,9 +1367,14 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       at2(ax + (fx - ax) * mt, ay + (fy - ay) * mt + L[5] * 0.15, joints[5]);
       at2(fx, fy, joints[6]);
       for (let j = 1; j <= 6; j++) pushJointOutOfBody(joints[j], leg.side);
+      // 约束腿部关节保持在动态网面前侧，避免大风起伏时腿节弯入网后穿模
+      for (let j = 1; j <= 5; j++) {
+        const jHeight = jointRel.copy(joints[j]).sub(s.at).dot(up);
+        if (jHeight < effBody * 0.04) joints[j].addScaledVector(up, effBody * 0.04 - jHeight);
+      }
 
-      // 所有蜘蛛品种腿部全面纤细化，比例优雅修长
-      const r = body * 0.032 * thick;
+      // 所有蜘蛛品种腿部全面纤细化，随进化缩放等比微调
+      const r = effBody * 0.032 * thick;
       const taper = [1.05, 0.92, 0.78, 0.68, 0.48, 0.3];
       for (let n = 0; n < 6; n++) bone(joints[n], joints[n + 1], r * taper[n] * (species === "tiger" && n === 3 ? 1.32 : 1), n > 0);
 
@@ -1250,11 +1399,11 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     const feel = s.speed < 0.05 ? 1 : 0.2;
     for (const side of [-1, 1]) {
       const tap = Math.max(0, Math.sin(s.time * 7 + side * 1.4)) * feel;
-      joints[0].set(side * body * 0.08, body * 0.4, body * 0.08).applyMatrix4(basis);
-      joints[1].set(side * body * 0.13, body * 0.55, body * (0.16 - tap * 0.03)).applyMatrix4(basis);
-      joints[2].set(side * body * 0.12, body * (0.68 + tap * 0.02), body * (0.02 - tap * 0.1)).applyMatrix4(basis);
-      joints[3].set(side * body * 0.1, body * 0.74, body * (-0.04 - tap * 0.08)).applyMatrix4(basis);
-      const r = body * 0.025;
+      joints[0].set(side * effBody * 0.08, effBody * 0.4, effBody * 0.08).applyMatrix4(basis);
+      joints[1].set(side * effBody * 0.13, effBody * 0.55, effBody * (0.16 - tap * 0.03)).applyMatrix4(basis);
+      joints[2].set(side * effBody * 0.12, effBody * (0.68 + tap * 0.02), effBody * (0.02 - tap * 0.1)).applyMatrix4(basis);
+      joints[3].set(side * effBody * 0.1, effBody * 0.74, effBody * (-0.04 - tap * 0.08)).applyMatrix4(basis);
+      const r = effBody * 0.025;
       bone(joints[0], joints[1], r, false);
       bone(joints[1], joints[2], r * 0.9, true);
       bone(joints[2], joints[3], r * 1.1, true);

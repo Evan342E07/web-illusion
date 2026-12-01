@@ -60,6 +60,12 @@ export function Hud({
           <span>断丝 {snap.brokenCount}</span>
         </div>
 
+        <div className="eco-evo-row">
+          <span className="eco-evo-dot" />
+          <span className="eco-evo-name">{snap.evoName}</span>
+          <span className="eco-evo-prog">{snap.evoStage >= 5 ? "MAX" : `${snap.evoProgress}/${snap.evoNeed}`}</span>
+        </div>
+
         <div className="eco-actions">
           <button type="button" className="btn-spawn" onClick={() => requestSpawnPrey()}>
             {isTouch ? "放飞猎物" : "放飞猎物 (F)"}

@@ -57,12 +57,39 @@ const slots: [PulseSlot, PulseSlot] = [
   { active: false, radius: 0, power: 0, speed: 2.2 }
 ];
 
+export const EVO_STAGES = [
+  { stage: 1, name: "幼蛛 I", scale: 0.64, glow: 0.12 },
+  { stage: 2, name: "蜕皮 II", scale: 0.76, glow: 0.34 },
+  { stage: 3, name: "猎手 III", scale: 0.88, glow: 0.58 },
+  { stage: 4, name: "领主 IV", scale: 1.0, glow: 0.82 },
+  { stage: 5, name: "完整体 V", scale: 1.14, glow: 1.15 }
+] as const;
+
+export function getEvolutionState(eatenCount: number) {
+  const idx = Math.min(4, Math.floor(Math.max(0, eatenCount) / 3));
+  const spec = EVO_STAGES[idx];
+  const isMax = idx >= 4;
+  return {
+    stage: spec.stage,
+    name: spec.name,
+    scale: spec.scale,
+    glow: spec.glow,
+    progress: isMax ? 3 : Math.max(0, eatenCount) % 3,
+    need: 3,
+    isMax
+  };
+}
+
 export type EcoSnapshot = {
   activity: SpiderActivity;
   slowmoActive: boolean;
   storedCount: number;
   hasStoredCocoon: boolean;
   eatenCount: number;
+  evoStage: number;
+  evoName: string;
+  evoProgress: number;
+  evoNeed: number;
   repaired: number;
   brokenCount: number;
   activePrey: number;
@@ -97,6 +124,10 @@ let snapshot: EcoSnapshot = {
   storedCount: 0,
   hasStoredCocoon: false,
   eatenCount: 0,
+  evoStage: 1,
+  evoName: EVO_STAGES[0].name,
+  evoProgress: 0,
+  evoNeed: 3,
   repaired: 0,
   brokenCount: 0,
   activePrey: 0,
@@ -109,12 +140,17 @@ let lastNotifyAt = 0;
 function buildSnapshot(): EcoSnapshot {
   const stored = eco.prey.filter((p) => p.phase === "stored").length;
   eco.storedCount = stored;
+  const evo = getEvolutionState(eco.eatenCount);
   return {
     activity: eco.activity,
     slowmoActive: eco.slowmoTimer > 0.02,
     storedCount: stored,
     hasStoredCocoon: stored > 0,
     eatenCount: eco.eatenCount,
+    evoStage: evo.stage,
+    evoName: evo.name,
+    evoProgress: evo.progress,
+    evoNeed: evo.need,
     repaired: eco.repaired,
     brokenCount: eco.brokenCount,
     activePrey: eco.prey.filter((p) => p.phase !== "stored" && p.phase !== "consumed" && p.phase !== "falling" && p.phase !== "escaped").length,
@@ -131,6 +167,8 @@ export function notifyEco(force = false) {
     next.slowmoActive === snapshot.slowmoActive &&
     next.storedCount === snapshot.storedCount &&
     next.eatenCount === snapshot.eatenCount &&
+    next.evoStage === snapshot.evoStage &&
+    next.evoProgress === snapshot.evoProgress &&
     next.repaired === snapshot.repaired &&
     next.brokenCount === snapshot.brokenCount &&
     next.activePrey === snapshot.activePrey &&

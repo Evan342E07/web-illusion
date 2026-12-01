@@ -98,8 +98,11 @@ export function Silk({ web, look, active }: { web: Web; look: Look; active: bool
 
       const baseSilk = silkColour.mul(soft.mul(0.52).add(front.mul(0.65)).add(0.04)) as any;
       const prismColor = irid.mul(prismMask).mul(iridescence).add(rainbow.mul(sharp).mul(spatialBeam).mul(glint).mul(1.35)) as any;
+      // 微水膜流光星芒高光，让风吹蛛丝在自然光下更具湿润灵动质感
+      const filmWave = positionWorld.x.mul(7.5).add(positionWorld.y.mul(5.2)).sub(time.mul(1.6)) as any;
+      const filmGlint = pow(cos(filmWave).mul(0.5).add(0.5), 18).mul(near).mul(0.16) as any;
 
-      let lit: any = baseSilk.add(prismColor).add(silkColour.mul(sharp).mul(spatialBeam).mul(0.4));
+      let lit: any = baseSilk.add(prismColor).add(silkColour.mul(sharp).mul(spatialBeam).mul(0.4)).add(silkColour.mul(filmGlint));
 
       lit = lit.add(irid.mul(strain.mul(0.85)).add(vec3(1.0, 0.9, 0.75).mul(strain.mul(0.45))));
       lit = lit.add(vec3(0.7, 0.98, 1.0).mul(fresh.mul(0.85)));

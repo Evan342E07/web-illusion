@@ -1,7 +1,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useMemo } from "react";
 import * as THREE from "three/webgpu";
-import { Fn, attribute, cameraPosition, color, dot, max, mix, mx_fractal_noise_float, normalize, positionGeometry, positionWorld, pow, sin, smoothstep, time, uniform, vec3, vec4 } from "three/tsl";
+import { Fn, attribute, cameraPosition, color, cos, dot, max, mix, mx_fractal_noise_float, normalize, positionGeometry, positionWorld, pow, sin, smoothstep, time, uniform, vec3, vec4 } from "three/tsl";
 import { useDispose } from "./dispose";
 import type { Look, QualityTier } from "./versions";
 import { mulberry32 } from "./web";
@@ -53,8 +53,9 @@ export const environment = Fn(([direction]: [any]) => {
   const toward = max(dot(d, sky.toLight), 0) as any;
   rgb = rgb.add(sky.light.mul(pow(toward, 12).mul(0.32).add(pow(toward, 90).mul(1.2)).add(pow(toward, 1100).mul(7.5)).mul(sky.power)));
 
-  const n1 = mx_fractal_noise_float(d.mul(2.3), 3, 2, 0.5) as any;
-  const n2 = mx_fractal_noise_float(d.mul(3.4).add(vec3(7.1, 2.3, 4.4)), 3, 2, 0.5) as any;
+  const sway = vec3(sin(time.mul(0.25)).mul(0.06), cos(time.mul(0.19)).mul(0.04), 0) as any;
+  const n1 = mx_fractal_noise_float(d.mul(2.3).add(sway), 3, 2, 0.5) as any;
+  const n2 = mx_fractal_noise_float(d.mul(3.4).add(vec3(7.1, 2.3, 4.4)).sub(sway.mul(0.7)), 3, 2, 0.5) as any;
   const low = smoothstep(0.52, -0.42, d.y) as any;
   const cover = smoothstep(-0.12, 0.3, n1.add(low.mul(0.45))) as any;
   const leaf = mix(mix(sky.blots[0], sky.blots[1], smoothstep(-0.2, 0.3, n2)), mix(sky.blots[2], sky.blots[3], smoothstep(-0.1, 0.4, n2)), low) as any;

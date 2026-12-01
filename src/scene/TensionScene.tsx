@@ -81,7 +81,7 @@ function RigAndInteraction({
       TWO: THREE.TOUCH.DOLLY_ROTATE
     };
     orbit.minDistance = 0.75;
-    orbit.maxDistance = 8.5;
+    orbit.maxDistance = 10.0;
     orbit.target.set(0, 0, 0);
     return orbit;
   }, [camera, dom]);
@@ -332,8 +332,9 @@ function RigAndInteraction({
       sky.flash.value = 0;
     }
 
-    // 慢动作子弹时间期间相机微焦距呼吸 + 钳制焦点缓移；慢动作结束时平滑回正至稳定主网中心，平时绝不跟随断丝或茧掉落跑偏
-    const targetFov = eco.slowmoTimer > 0 ? 34.2 : 36;
+    // 慢动作子弹时间期间相机微焦距呼吸 + 钳制焦点缓移；慢动作结束时平滑回正至稳定主网中心，平时保持细腻微距记录片呼吸动感
+    const baseFov = defaultCamPos[2] > 4 ? 46 : 36;
+    const targetFov = eco.slowmoTimer > 0 ? baseFov - 2.2 : baseFov;
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-realDelta * 6));
       camera.updateProjectionMatrix();
@@ -356,6 +357,11 @@ function RigAndInteraction({
         recenter.current = Math.max(0, recenter.current - realDelta);
         web.getStableWebCenter(scratch);
         controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 3.5));
+      } else if (pull.current.pointerId < 0 && !pinchState.current.active && controls.target.lengthSq() < 0.01) {
+        const gustOsc = Math.sin(t * 0.45) * 0.012 + Math.sin(t * 1.15) * Math.min(1, settings.wind) * 0.003;
+        const vertOsc = Math.cos(t * 0.36) * 0.009;
+        scratch.set(gustOsc, vertOsc, 0);
+        controls.target.lerp(scratch, 1 - Math.exp(-realDelta * 2.2));
       }
     }
     controls.update();
@@ -424,7 +430,7 @@ function StageContent({
           <Dew web={webs[v].web} drops={webs[v].drops} look={LOOKS[v]} tier={settings.quality} active={v === version} />
           <PreyManager web={webs[v].web} look={LOOKS[v]} active={v === version} />
           <Spider web={webs[v].web} look={LOOKS[v]} species={activeSpecies} active={v === version} />
-          <Air look={LOOKS[v]} tier={settings.quality} active={v === version} />
+          <Air look={LOOKS[v]} tier={settings.quality} active={v === version} wind={settings.wind} />
         </group>
       ))}
       <Mist active />
@@ -476,9 +482,10 @@ export function TensionScene({
     }
   }, []);
 
+  const isPortrait = useMemo(() => typeof window !== "undefined" && window.innerHeight > window.innerWidth, []);
   const defaultCamPos = useMemo<[number, number, number]>(
-    () => (typeof window !== "undefined" && window.innerHeight > window.innerWidth ? [0.08, 0.04, 3.68] : [0.16, 0.06, 3.05]),
-    []
+    () => (isPortrait ? [0.04, 0.04, 4.95] : [0.16, 0.06, 3.05]),
+    [isPortrait]
   );
   const forceWebGL = useMemo(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("webgl") === "1", []);
 
@@ -486,7 +493,7 @@ export function TensionScene({
     <div className="stage-wrap">
       <Canvas
         dpr={[1, 2]}
-        camera={{ position: defaultCamPos, fov: 36, near: 0.05, far: 120 }}
+        camera={{ position: defaultCamPos, fov: isPortrait ? 46 : 36, near: 0.05, far: 120 }}
         gl={(props) =>
           (making.current ??= (async () => {
             let renderer = new THREE.WebGPURenderer({ ...(props as object), antialias: true, alpha: false, ...(forceWebGL ? { forceWebGL: true } : {}) });

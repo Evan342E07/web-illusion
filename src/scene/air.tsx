@@ -12,9 +12,9 @@ import { mulberry32 } from "./web";
 
 const BOX = { min: [-3.4, -3.1, -3.2], size: [6.8, 6.2, 5.8] };
 
-export function Air({ look, tier, active }: { look: Look; tier: QualityTier; active: boolean }) {
+export function Air({ look, tier, active, wind = 1 }: { look: Look; tier: QualityTier; active: boolean; wind?: number }) {
   const kind = look.air;
-  const full = { pollen: 320, neonrain: 1600 }[kind];
+  const full = { pollen: 360, neonrain: 1600 }[kind];
   const count = Math.round(full * (tier === "low" ? 0.45 : tier === "medium" ? 0.72 : 1));
 
   const { mesh, material, simTime } = useMemo(() => {
@@ -100,7 +100,7 @@ export function Air({ look, tier, active }: { look: Look; tier: QualityTier; act
   useFrame((_, rawDelta) => {
     if (!active) return;
     const dt = Math.min(rawDelta, 1 / 20) * eco.timeScale;
-    simTime.value += dt;
+    simTime.value += dt * (1 + Math.min(2, wind) * 0.55);
   });
 
   return <primitive object={mesh} />;

@@ -44,7 +44,9 @@ export function bead(web: Web, look: Look, cap: number, seed: number) {
   const [small, big] = look.dropSize;
   for (let n = 0; n < want; n++) {
     const k = Math.floor(random() * pool.length);
-    const r = small + (big - small) * random() ** 2.6;
+    // 82% 为精致细密小露珠，18% 为醒目饱满大水珠，营造真实微距大小错落感
+    const isLarge = random() < 0.18;
+    const r = isLarge ? small + (big - small) * (0.56 + random() * 0.44) : small + (big - small) * 0.42 * random() ** 2.1;
     list.push({ seg: pool[k], t: 0.1 + random() * 0.8, r, grow: 1, falling: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wait: 0 });
   }
   web.load.fill(0);
@@ -174,8 +176,8 @@ export function Dew({ web, drops, look, tier, active }: { web: Web; drops: Drop[
         const b = seg.b * 3;
         const shake = Math.max(web.shaken[seg.a], web.shaken[seg.b]);
         const heavy = d.r / look.dropSize[1];
-        const shaken = shake > 0.65 + (1 - heavy) * 1.2 && Math.random() < delta * 8;
-        const dripped = Math.random() < delta * 0.005 * heavy ** 6 * (look.air === "neonrain" ? 4 : 1);
+        const shaken = shake > 0.85 + (1 - heavy) * 1.1 && Math.random() < delta * 6.5;
+        const dripped = Math.random() < delta * 0.0028 * heavy ** 4 * (look.air === "neonrain" ? 3.5 : 1);
         if (!seg.alive || (web.time > 1.5 && (shaken || dripped))) {
           d.falling = true;
           d.wait = 2 + Math.random() * 8;
@@ -200,8 +202,9 @@ export function Dew({ web, drops, look, tier, active }: { web: Web; drops: Drop[
       }
       const r = d.falling && d.y < -3.5 ? 0 : d.r * d.grow;
       at.set(d.x, d.y, d.z);
-      const stretch = d.falling ? Math.min(1.5, 1.07 + Math.abs(d.vy) * 0.08) : 1.07;
-      scale.set(r / Math.sqrt(stretch / 1.07), r * stretch, r / Math.sqrt(stretch / 1.07));
+      const sag = 1.07 + Math.min(0.09, Math.max(0, (d.r - 0.008) * 9));
+      const stretch = d.falling ? Math.min(1.5, sag + Math.abs(d.vy) * 0.08) : sag;
+      scale.set(r / Math.sqrt(stretch / sag), r * stretch, r / Math.sqrt(stretch / sag));
       mesh.setMatrixAt(i, matrix.compose(at, quiet, scale));
     }
     if (reweigh) web.weigh();
