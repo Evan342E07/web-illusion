@@ -474,15 +474,16 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
     const trappedPrey = eco.prey.find((pr) => pr.phase === "trapped" && web.isNodeOnWeb(pr.node));
     const lockedPrey = eco.prey.find((pr) => pr.id === s.preyId && pr.phase !== "stored" && pr.phase !== "consumed" && pr.phase !== "falling" && pr.phase !== "escaped");
 
-    // 断丝归网安全护栏：无论玩家何时拉断蜘蛛周围或脚下的丝，绝不跟随掉落脱离蛛网，主动寻至最近有网处准备织补
+    // 断丝与越界归网安全护栏：无论玩家何时拉断蜘蛛周围或脚下的丝，绝不跟随掉落或飘出网外，主动寻至最近有网处准备织补
     const curNode = currentAnchorNode();
-    if (s.started && !web.isNodeOnWeb(curNode)) {
+    const outOfBounds = Math.abs(s.at.z) > 0.75 || Math.hypot(s.at.x, s.at.y) > 2.2;
+    if (s.started && (!web.isNodeOnWeb(curNode) || outOfBounds)) {
       if (s.aiMode === "returning" && lockedPrey) {
         lockedPrey.phase = "falling";
         lockedPrey.age = 0;
         lockedPrey.velocity.set((Math.random() - 0.5) * 0.25, -0.35, (Math.random() - 0.5) * 0.2);
       }
-      const safeNode = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
+      const safeNode = outOfBounds ? web.findNearestWebNode(0, 0.1, 0) : web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
       s.preyId = -1;
       s.eatTargetId = -1;
       s.repairSeg = -1;
@@ -689,29 +690,43 @@ export function Spider({ web, look, species, active }: { web: Web; look: Look; s
       } else if (s.repairStage === "weaving") {
         node(seg.a, s.weaveFrom);
         node(seg.b, s.weaveTo);
-        const span = Math.max(0.05, s.weaveFrom.distanceTo(s.weaveTo));
-        s.weaveProgress += (topSpeed * 0.55 * delta) / span;
-        s.at.lerpVectors(s.weaveFrom, s.weaveTo, Math.min(1, s.weaveProgress));
-        d.subVectors(s.weaveTo, s.weaveFrom).setZ(0);
-        if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 8);
-
-        spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
-        beamEnd.copy(s.weaveFrom);
-        parts.silkBeam.visible = true;
-        parts.beamMat.color.set(look.pulseColor);
-
-        if (s.weaveProgress >= 1) {
-          web.repairSegment(s.repairSeg);
-          eco.repaired += 1;
-          triggerPulse(s.weaveTo.x, s.weaveTo.y, s.weaveTo.z, look.pulseColor, 0.75, 1.8);
-          sound.playChime(0.22, 1.2 + Math.random() * 0.25, s.weaveTo.x * 0.4);
-          s.route = [seg.b];
-          s.leg = 0;
-          s.u = 0;
-          s.repairSeg = -1;
+        const rawSpan = s.weaveFrom.distanceTo(s.weaveTo);
+        if (!web.isNodeOnWeb(seg.a) || !web.isNodeOnWeb(seg.b) || rawSpan > Math.max(seg.rest * 3.0, 0.65)) {
+          // 中途若有端点脱网或跨距异常拉长，立即中止织补回到安全网位，防止飞出半空
+          const safe = web.findNearestWebNode(s.at.x, s.at.y, s.at.z);
           s.aiMode = "idle";
-          s.idleSince = s.time - 1.3;
-          notifyEco(true);
+          s.repairSeg = -1;
+          s.idleSince = s.time - 1.5;
+          if (safe >= 0) {
+            s.route = [safe];
+            s.leg = 0;
+            s.u = 0;
+          }
+        } else {
+          const span = Math.max(0.05, rawSpan);
+          s.weaveProgress += (topSpeed * 0.55 * delta) / span;
+          s.at.lerpVectors(s.weaveFrom, s.weaveTo, Math.min(1, s.weaveProgress));
+          d.subVectors(s.weaveTo, s.weaveFrom).setZ(0);
+          if (d.lengthSq() > 1e-8) turn(Math.atan2(d.y, d.x), 8);
+
+          spinneret.set(0, -body * 0.65, body * 0.07).applyMatrix4(basis);
+          beamEnd.copy(s.weaveFrom);
+          parts.silkBeam.visible = true;
+          parts.beamMat.color.set(look.pulseColor);
+
+          if (s.weaveProgress >= 1) {
+            web.repairSegment(s.repairSeg);
+            eco.repaired += 1;
+            triggerPulse(s.weaveTo.x, s.weaveTo.y, s.weaveTo.z, look.pulseColor, 0.75, 1.8);
+            sound.playChime(0.22, 1.2 + Math.random() * 0.25, s.weaveTo.x * 0.4);
+            s.route = [seg.b];
+            s.leg = 0;
+            s.u = 0;
+            s.repairSeg = -1;
+            s.aiMode = "idle";
+            s.idleSince = s.time - 1.3;
+            notifyEco(true);
+          }
         }
       }
     }

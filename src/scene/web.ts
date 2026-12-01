@@ -454,12 +454,22 @@ export class Web {
 
   getBrokenSegments() {
     const { visited } = this.getMainConnectedSet();
+    const p = this.position;
     const broken: number[] = [];
     for (let i = 0; i < this.segments.length; i++) {
       const seg = this.segments[i];
       if (seg.alive) continue;
       if (this.pinned[seg.a] || this.pinned[seg.b]) continue;
-      if (visited[seg.a] || visited[seg.b]) broken.push(i);
+      // 严禁修复一端已脱落漂飞的孤立断丝：必须两端均仍在主网且间距合理
+      if (!visited[seg.a] || !visited[seg.b]) continue;
+      const d = Math.hypot(
+        p[seg.b * 3] - p[seg.a * 3],
+        p[seg.b * 3 + 1] - p[seg.a * 3 + 1],
+        p[seg.b * 3 + 2] - p[seg.a * 3 + 2]
+      );
+      if (d <= Math.max(seg.rest * 2.8, 0.55)) {
+        broken.push(i);
+      }
     }
     return broken;
   }
@@ -519,7 +529,7 @@ export class Web {
       this.time += dt;
       const t = this.time;
       for (let i = 0; i < this.count; i++) {
-        if (this.inverseMass[i] === 0 || i === this.grabbed) continue;
+        if (this.inverseMass[i] === 0 || i === this.grabbed || !this.hasAliveSegment(i)) continue;
         const a = i * 3;
         const x = p[a];
         const y = p[a + 1];
